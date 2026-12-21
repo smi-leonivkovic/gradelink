@@ -205,7 +205,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         config.captureDynamicRange = .hdrCanonicalDisplay
         config.colorSpaceName = mode.colorSpaceName
         config.minimumFrameInterval = .zero
-        config.queueDepth = 8 // up to five stay in use for holding and sending
+        config.queueDepth = 8 // frames are copied and given back at once. With 4, capture stalled for a second now and then.
         config.showsCursor = true
         captureQueue.sync { streamMode = mode }
         lock.withLock { lastFrame = nil }
@@ -221,10 +221,41 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               info[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
         // Not SCStreamFrameInfo.displayTime: that lies in the future and makes the latency look like zero.
-        let frame = Mailbox.Frame(buffer: buffer, time: CACurrentMediaTime(), mode: streamMode, drawn: drawTime?(buffer))
+        guard let copy = ownCopy(of: buffer) else { return }
+        let frame = Mailbox.Frame(buffer: copy, time: CACurrentMediaTime(), mode: streamMode, drawn: drawTime?(copy))
         lock.withLock { stats.captured += 1 }
         held = frame
         flushHeld()
+    }
+
+    private var copyPool: CVPixelBufferPool?
+
+    /// Gives ScreenCaptureKit its buffer back at once. Frames held for holding and sending made it deliver
+    /// buffers it had not drawn again: now and then a frame showed a picture from seconds before.
+    private func ownCopy(of source: CVPixelBuffer) -> CVPixelBuffer? {
+        let width = CVPixelBufferGetWidth(source), height = CVPixelBufferGetHeight(source), format = CVPixelBufferGetPixelFormatType(source)
+        if let pool = copyPool, let current = CVPixelBufferPoolGetPixelBufferAttributes(pool) as? [CFString: Any],
+           current[kCVPixelBufferWidthKey] as? Int != width || current[kCVPixelBufferHeightKey] as? Int != height
+           || current[kCVPixelBufferPixelFormatTypeKey] as? OSType != format {
+            copyPool = nil
+        }
+        if copyPool == nil {
+            let attributes: [CFString: Any] = [kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height, kCVPixelBufferPixelFormatTypeKey: format]
+            CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &copyPool)
+        }
+        var target: CVPixelBuffer?
+        guard let pool = copyPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &target) == kCVReturnSuccess, let target else { return nil }
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(target, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(target, [])
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+        guard let from = CVPixelBufferGetBaseAddress(source), let to = CVPixelBufferGetBaseAddress(target) else { return nil }
+        let fromRow = CVPixelBufferGetBytesPerRow(source), toRow = CVPixelBufferGetBytesPerRow(target)
+        if fromRow == toRow { memcpy(to, from, fromRow * height); return target }
+        for y in 0 ..< height { memcpy(to + y * toRow, from + y * fromRow, min(fromRow, toRow)) }
+        return target
     }
 
     /// Sends the newest captured frame, unless it would show the desktop instead of Resolve's picture.

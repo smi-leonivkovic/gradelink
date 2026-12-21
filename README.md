@@ -63,11 +63,11 @@ Patches for a meter, left to right. HDR: 0, 1, 5, 10, 48, 100, 203, 400, 600, 10
 - 10-bit Display P3 can't hold gamma 2.4 shadows: 107 of 1024 levels are lost. Half float holds all of them.
 - In PQ, linear 1.0 is 100 nits. Values up to 5000 nits came through unclipped.
 - `SCStreamFrameInfo.displayTime` lies in the future. Latency measured from it looks like zero.
+- ScreenCaptureKit buffers kept for a while (to hold or send a frame) make it deliver buffers it never drew again: now and then a frame showed a picture from seconds before, in SDR and HDR. GradeLink copies every frame and gives the buffer back at once. With `queueDepth` 4 instead of 8, capture also stalled for about 1.1 s now and then.
 - The tag `CGColorSpace.itur_709` decodes with gamma 2.4 on macOS 27, not 1.961. Material with an explicit 1.961 profile comes through as 1.961.
 
 ## Limits
 
-- Known fault: in about 2 of 9 checks the HDR picture was wrong right after switching to HDR (once black, once white read as 422). Cause open. SDR was exact in every check.
 - `CGVirtualDisplay` and the preset switch (`MonitorPanel`) are private APIs. A macOS update can break them.
 - No authentication or encryption. The socket is pinned to `bridge0`, so whoever is on the cable can send a picture.
 - One direction only: no mouse or keyboard back.

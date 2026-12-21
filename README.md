@@ -67,6 +67,7 @@ Patches for a meter, left to right. HDR: 0, 1, 5, 10, 48, 100, 203, 400, 600, 10
 
 ## Limits
 
+- Known fault: in about 2 of 9 checks the HDR picture was wrong right after switching to HDR (once black, once white read as 422). Cause open. SDR was exact in every check.
 - `CGVirtualDisplay` and the preset switch (`MonitorPanel`) are private APIs. A macOS update can break them.
 - No authentication or encryption. The socket is pinned to `bridge0`, so whoever is on the cable can send a picture.
 - One direction only: no mouse or keyboard back.

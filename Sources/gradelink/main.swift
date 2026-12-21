@@ -3,6 +3,8 @@ import GradeLinkCore
 import ServiceManagement
 
 let usage = """
+gradelink menu                            MacBook: on/off switch in the menu bar, ⌃⌥⌘G also switches
+gradelink on | off                        MacBook: switch the menu bar instance on or off
 gradelink receive                         MacBook: show the Studio's picture (S: stats, Esc: quit)
 gradelink send [--to <ip>] [--ssh <host>]  Studio: create the display and stream it. --ssh starts the MacBook side.
     Both are remembered, so afterwards opening the app is enough.
@@ -11,7 +13,7 @@ gradelink check --to <ip>                 Studio: measure picture, speed and lat
   --hz <n>        refresh rate of the virtual display, default 50 (use 48 for 24 fps, 60 for 30)
   --below-notch yes  3024 x 1890, starts below the notch (default no: the full 3024 x 1964)
   --seconds <n>   length of each speed measurement in check, default 10
-Without a command (opening the app): receive on a MacBook, the Studio then starts by itself. On any other Mac, wait in the menu bar and
+Without a command (opening the app): the menu bar switch on a MacBook, switched on, and the Studio then starts by itself. On any other Mac, wait in the menu bar and
 ask when the MacBook is connected.
 """
 
@@ -33,9 +35,9 @@ struct Options {
         } else {
             var ids = [CGDirectDisplayID](repeating: 0, count: 16), count: UInt32 = 0
             CGGetOnlineDisplayList(16, &ids, &count)
-            command = ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 } ? "receive" : "wait"
+            command = ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 } ? "menu" : "wait"
         }
-        guard ["receive", "send", "wait", "check"].contains(command) else { throw LinkError(usage) }
+        guard ["menu", "on", "off", "receive", "send", "wait", "check"].contains(command) else { throw LinkError(usage) }
         while let key = rest.popFirst() {
             guard let value = rest.popFirst() else { throw LinkError(usage) }
             switch key {
@@ -64,8 +66,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let options: Options
     private var receiver: Receiver?
     private var menu: SenderMenu?
+    private var menuSwitch: MenuSwitch?
+    private var launchedAtLogin = false
 
     init(options: Options) { self.options = options }
+
+    func applicationWillFinishLaunching(_: Notification) {
+        // The open event only exists while launching.
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        launchedAtLogin = event?.eventID == kAEOpenApplication
+            && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
 
     func applicationDidFinishLaunching(_: Notification) {
         Task { @MainActor in
@@ -83,9 +94,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationWillTerminate(_: Notification) { receiver?.stop() }
+    func applicationWillTerminate(_: Notification) {
+        receiver?.stop()
+        menuSwitch?.stop()
+    }
 
     private func run() async throws {
+        if options.command == "menu" {
+            if MenuSwitch.isRunning() {
+                // Opening the app again while it waits in the menu bar switches it on.
+                MenuSwitch.post(MenuSwitch.onNotification)
+                exit(0)
+            }
+            if !UserDefaults.standard.bool(forKey: "menuLoginItemOffered") {
+                UserDefaults.standard.set(true, forKey: "menuLoginItemOffered")
+                do { try SMAppService.mainApp.register() } catch { log("Open at login: \(error)") }
+            }
+            menuSwitch = MenuSwitch()
+            // Opened by hand means: show the picture. Opened at login it waits switched off.
+            if !launchedAtLogin { menuSwitch?.switchOn() }
+            return
+        }
         if options.command == "receive" {
             receiver = try Receiver()
             receiver?.start()
@@ -117,6 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 do {
     let options = try Options(Array(CommandLine.arguments.dropFirst()))
     setvbuf(stdout, nil, _IOLBF, 0)
+    if options.command == "on" || options.command == "off" {
+        guard MenuSwitch.isRunning() else {
+            print("GradeLink isn't open in the menu bar")
+            exit(1)
+        }
+        MenuSwitch.post(options.command == "on" ? MenuSwitch.onNotification : MenuSwitch.offNotification)
+        exit(0)
+    }
     let delegate = MainActor.assumeIsolated { AppDelegate(options: options) }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)

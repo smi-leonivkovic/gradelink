@@ -164,10 +164,13 @@ final class Receiver: @unchecked Sendable {
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(NSMenuItem(title: "Quit GradeLink", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "GradeLink")
-        item.menu = menu
-        statusItem = item
+        // Started by the menu bar switch, which has its own icon.
+        if ProcessInfo.processInfo.environment["GRADELINK_NO_STATUS_ITEM"] == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "GradeLink")
+            item.menu = menu
+            statusItem = item
+        }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [output] event in
             if event.keyCode == 53 { NSApp.terminate(nil); return nil } // Esc
             if event.charactersIgnoringModifiers == "s" { output.statsVisible.toggle(); return nil }

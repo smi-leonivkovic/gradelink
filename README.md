@@ -22,30 +22,33 @@ Not measured: the light coming off the panel. That needs a meter.
 
 ## Start
 
-GradeLink waits in the Studio's menu bar and opens at login. Connect the MacBook by Thunderbolt and it asks **Use the MacBook as a grading monitor?** Yes
+Open **GradeLink on the MacBook**. The Studio notices it over the cable, creates the display and sends its picture. `Esc` ends it, and both Macs go back to how they were.
 
-- creates the display and starts the receiver on the MacBook over SSH,
-- switches the MacBook to its native resolution and the matching reference mode (HDTV Video for SDR, HDR Video for HDR).
+Or from the Studio: when you connect the MacBook while its app is closed, the Studio asks **Use the MacBook as a grading monitor?** and starts the app there over SSH.
 
-Unplug it or choose Stop, and the display is gone and the MacBook has its own resolution and preset back. It asks again at the next connect.
+For this GradeLink waits in the Studio's menu bar and opens at login.
 
-Then in Resolve: Workspace > Video Clean Feed > GradeLink. **Use Mac display color profiles for viewers** must be on, for HDR also **Use 10-bit precision in viewers if available**.
+In Resolve: Workspace > Video Clean Feed > GradeLink. **Use Mac display color profiles for viewers** must be on, for HDR also **Use 10-bit precision in viewers if available**.
 
-SDR or HDR, test pattern, stop and Open at login are in the menu bar. On the MacBook `S` shows stats, `Esc` quits.
+- Resolve hides its clean feed whenever another app is in front. GradeLink holds the last picture until Resolve is back, so playback in the background shows a still.
+- SDR uses the MacBook's own display preset and brightness. **SDR reference brightness** in the Studio's menu switches to HDTV Video (BT.709-BT.1886), fixed at 100 nits. HDR always switches to HDR Video (P3-ST 2084).
+- The picture uses the full 3024 x 1964, so the notch covers part of 3:2 and vertical pictures. `--below-notch yes` starts below it.
+- On the MacBook `S` shows stats.
 
 ## Set up once
 
 Needs macOS 15 or later, Xcode on the Mac that builds, and SSH with a key from the Studio to the MacBook.
 
 ```sh
+scripts/make-signing-identity.sh                     # once, so macOS keeps the permission across builds
 scripts/deploy.sh <ssh host of the MacBook>          # builds, installs to ~/Applications on the MacBook
 cp -R dist/GradeLink.app ~/Applications/
 ~/Applications/GradeLink.app/Contents/MacOS/gradelink send --to <MacBook's Thunderbolt Bridge IP> --ssh <ssh host>
 ```
 
-Address and host are remembered. macOS asks once for Screen Recording on the Studio. The app is signed ad hoc, so it asks again after a rebuild. Set `CODESIGN_IDENTITY` to a real certificate to avoid that.
+Address and host are remembered. macOS asks once for Screen Recording on the Studio.
 
-Options: `--hz 50` fits 25 fps (default), `48` for 24, `60` for 30. The picture is 3024 x 1890, below the notch. `--below-notch no` uses the full 3024 x 1964, where the notch covers part of 3:2 and vertical pictures.
+`--hz 50` fits 25 fps (default), `48` for 24, `60` for 30.
 
 ## Test pattern
 

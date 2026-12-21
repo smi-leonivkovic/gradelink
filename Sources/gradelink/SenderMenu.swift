@@ -10,6 +10,10 @@ final class SenderMenu: NSObject {
     private var mode: ColorMode
     private var sender: Sender?
     private var present = false
+    /// Set by Stop: an app still open on the MacBook must not start the stream again right away.
+    private var waitsForReceiverToClose = false
+    private var hasConnected = false
+    private var disconnectedSince: Double?
     private var starting = false
     private var problem: String?
     private var prompt: NSAlert?
@@ -23,6 +27,7 @@ final class SenderMenu: NSObject {
     private let toggleItem = NSMenuItem(title: "Use MacBook as grading monitor", action: #selector(toggle), keyEquivalent: "")
     private let sdr = NSMenuItem(title: "SDR (Rec.709)", action: #selector(useSDR), keyEquivalent: "")
     private let hdr = NSMenuItem(title: "HDR (PQ, P3-D65)", action: #selector(useHDR), keyEquivalent: "")
+    private let referenceItem = NSMenuItem(title: "SDR reference brightness (100 nits)", action: #selector(toggleReference), keyEquivalent: "")
     private let patternItem = NSMenuItem(title: "Test pattern", action: #selector(togglePattern), keyEquivalent: "")
     private let remoteItem = NSMenuItem(title: "Restart on the MacBook", action: #selector(startRemote), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Open at login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -36,7 +41,7 @@ final class SenderMenu: NSObject {
         let menu = NSMenu()
         menu.autoenablesItems = false
         status.isEnabled = false
-        for entry in [status, toggleItem, .separator(), sdr, hdr, .separator(), patternItem, remoteItem, .separator(), loginItem] {
+        for entry in [status, toggleItem, .separator(), sdr, hdr, referenceItem, .separator(), patternItem, remoteItem, .separator(), loginItem] {
             entry.target = self
             menu.addItem(entry)
         }
@@ -47,7 +52,8 @@ final class SenderMenu: NSObject {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         if startNow { start() }
-        let watcher = LinkWatcher(host: host) { [weak self] in self?.linkChanged($0) }
+        let watcher = LinkWatcher(host: host, onChange: { [weak self] in self?.linkChanged($0) }, onReceiver: { [weak self] in self?.receiverSeen($0) })
+        watcher.setLooksForReceiver(!startNow)
         watcher.start()
         self.watcher = watcher
         update()
@@ -63,6 +69,32 @@ final class SenderMenu: NSObject {
             stop()
         }
         update()
+    }
+
+    /// GradeLink was opened on the MacBook: that is the yes, no question needed.
+    private func receiverSeen(_ isOpen: Bool) {
+        guard sender == nil, !starting else { return }
+        guard isOpen else {
+            waitsForReceiverToClose = false
+            return
+        }
+        guard !waitsForReceiverToClose, problem == nil else { return }
+        if prompt != nil { NSApp.abortModal() }
+        start()
+    }
+
+    /// Esc on the MacBook closes the app there. Then the display here has no use either.
+    private func stopIfReceiverLeft() {
+        guard let sender else { return }
+        if sender.isConnected {
+            hasConnected = true
+            disconnectedSince = nil
+            return
+        }
+        guard hasConnected else { return }
+        let since = disconnectedSince ?? CACurrentMediaTime()
+        disconnectedSince = since
+        if CACurrentMediaTime() - since > 5 { stop() }
     }
 
     private func ask() {
@@ -84,7 +116,11 @@ final class SenderMenu: NSObject {
         guard sender == nil, !starting else { return }
         starting = true
         problem = nil
+        hasConnected = false
+        disconnectedSince = nil
+        watcher?.setLooksForReceiver(false)
         let new = makeSender(mode)
+        new.setReferencePreset(wantsReference)
         Task {
             do {
                 try await new.start()
@@ -92,6 +128,7 @@ final class SenderMenu: NSObject {
             } catch {
                 new.stop()
                 problem = "\(error)"
+                watcher?.setLooksForReceiver(true)
                 log("\(error)")
             }
             starting = false
@@ -102,11 +139,15 @@ final class SenderMenu: NSObject {
     private func stop() {
         pattern?.close()
         pattern = nil
-        sender?.stop()
+        guard let old = sender else { return }
+        old.stop()
         sender = nil
+        waitsForReceiverToClose = true
+        watcher?.setLooksForReceiver(true)
     }
 
     private func update() {
+        stopIfReceiverLeft()
         let now = CACurrentMediaTime(), elapsed = max(now - lastUpdate, 0.001)
         lastUpdate = now
         let connected = sender?.isConnected ?? false
@@ -118,6 +159,8 @@ final class SenderMenu: NSObject {
         hdr.state = mode == .hdr ? .on : .off
         patternItem.state = pattern == nil ? .off : .on
         patternItem.isEnabled = sender != nil
+        referenceItem.state = reference ? .on : .off
+        referenceItem.isEnabled = mode == .sdr
         remoteItem.isEnabled = sender?.sshTarget != nil
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         guard let sender else {
@@ -149,12 +192,23 @@ final class SenderMenu: NSObject {
         update()
     }
 
+    private var reference: Bool { UserDefaults.standard.bool(forKey: "sdrReference") }
+    /// PQ is absolute, so HDR always needs its reference mode. For SDR it's a choice.
+    private var wantsReference: Bool { mode == .hdr || reference }
+
+    @objc private func toggleReference() {
+        UserDefaults.standard.set(!reference, forKey: "sdrReference")
+        sender?.setReferencePreset(wantsReference)
+        update()
+    }
+
     @objc private func useSDR() { change(to: .sdr) }
     @objc private func useHDR() { change(to: .hdr) }
 
     private func change(to new: ColorMode) {
         mode = new
         guard let sender else { return update() }
+        sender.setReferencePreset(wantsReference)
         Task {
             do { try await sender.setMode(new) } catch { log("Mode change failed: \(error)") }
             if pattern != nil { togglePattern(); togglePattern() }
@@ -166,7 +220,9 @@ final class SenderMenu: NSObject {
         if let pattern {
             pattern.close()
             self.pattern = nil
+            sender?.feed.setBypassed(false)
         } else if let sender, let screen = NSScreen.with(id: sender.displayID) {
+            sender.feed.setBypassed(true)
             do { pattern = try PatternWindow(screen: screen, mode: sender.mode) } catch { log("\(error)") }
         }
         update()

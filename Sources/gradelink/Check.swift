@@ -13,6 +13,7 @@ private final class ReadbackBox: @unchecked Sendable {
 func runCheck(host: String, refreshRate: Double, seconds: Double, height: Int) async throws -> Bool {
     let sender = Sender(host: host, mode: .sdr, refreshRate: refreshRate, height: height)
     let box = ReadbackBox()
+    sender.feed.setBypassed(true)
     sender.onReadback = { box.put($0) }
     try await sender.start()
     guard await wait(upTo: 10, until: { sender.isConnected }) else { throw LinkError("No receiver at \(host). Start GradeLink on the MacBook first") }

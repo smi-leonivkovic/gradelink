@@ -9,9 +9,9 @@ gradelink send [--to <ip>] [--ssh <host>]  Studio: create the display and stream
   --mode sdr|hdr  default sdr
 gradelink check --to <ip>                 Studio: measure picture, speed and latency end to end
   --hz <n>        refresh rate of the virtual display, default 50 (use 48 for 24 fps, 60 for 30)
-  --below-notch no  full 3024 x 1964, the notch then covers part of 3:2 and vertical pictures (default yes: 3024 x 1890)
+  --below-notch yes  3024 x 1890, starts below the notch (default no: the full 3024 x 1964)
   --seconds <n>   length of each speed measurement in check, default 10
-Without a command (opening the app): receive on a MacBook. On any other Mac, wait in the menu bar and
+Without a command (opening the app): receive on a MacBook, the Studio then starts by itself. On any other Mac, wait in the menu bar and
 ask when the MacBook is connected.
 """
 
@@ -21,7 +21,7 @@ struct Options {
     var mode = ColorMode.sdr
     var hz = 50.0
     var seconds = 10.0
-    var height = 1890
+    var height = 1964
     var ssh: String?
 
     init(_ arguments: [String]) throws {

@@ -78,11 +78,16 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var streamMode: ColorMode
     private var connected = false
     private var stopped = false
+    private var referencePreset = false
+    private var held: Mailbox.Frame?
+    private var isHolding = false
+    private var feedTimer: Timer?
+    let feed = CleanFeedMonitor()
     private var readbackRequested = false
     /// SSH target of the MacBook. Set: the receiver is started from here.
     var sshTarget: String?
 
-    init(host: String, mode: ColorMode, refreshRate: Double, height: Int = 1890) {
+    init(host: String, mode: ColorMode, refreshRate: Double, height: Int = 1964) {
         self.height = height
         self.host = host
         self.mode = mode
@@ -96,6 +101,8 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     @MainActor
     func stop() {
         lock.withLock { stopped = true; connected = false }
+        feedTimer?.invalidate()
+        feedTimer = nil
         let old = stream
         stream = nil
         Task { try? await old?.stopCapture() }
@@ -113,6 +120,12 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     }
 
     func setDrawTime(_ read: (@Sendable (CVPixelBuffer) -> Double?)?) { captureQueue.sync { drawTime = read } }
+
+    func setReferencePreset(_ on: Bool) {
+        let last = lock.withLock { referencePreset = on; return connected ? lastFrame : nil }
+        // Sent again, so a still picture switches the preset too.
+        if let last { _ = mailbox.put(last) }
+    }
 
     /// Asks for the pixels of the next presented drawable (used by `check`).
     func requestReadback() { lock.withLock { readbackRequested = true } }
@@ -132,6 +145,16 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         }
         try await selectNativeMode()
         try await startCapture()
+        // Also flushes: a still picture sends no further frame once the feed is back.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.feed.refresh(display: self.displayID)
+                self.captureQueue.async { self.flushHeld() }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        feedTimer = timer
         if let sshTarget { startRemote(sshTarget) }
         Thread { [self] in networkLoop() }.start()
     }
@@ -180,6 +203,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         config.showsCursor = true
         captureQueue.sync { streamMode = mode }
         lock.withLock { lastFrame = nil }
+        captureQueue.sync { held = nil }
         let new = SCStream(filter: SCContentFilter(display: target, excludingWindows: indicator), configuration: config, delegate: self)
         try new.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
         try await new.startCapture()
@@ -192,8 +216,23 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
               info[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
         // Not SCStreamFrameInfo.displayTime: that lies in the future and makes the latency look like zero.
         let frame = Mailbox.Frame(buffer: buffer, time: CACurrentMediaTime(), mode: streamMode, drawn: drawTime?(buffer))
+        lock.withLock { stats.captured += 1 }
+        held = frame
+        flushHeld()
+    }
+
+    /// Sends the newest captured frame, unless it would show the desktop instead of Resolve's picture.
+    /// Runs on the capture queue.
+    private func flushHeld() {
+        guard let frame = held else { return }
+        let passes = feed.passes()
+        if passes == isHolding {
+            isHolding = !passes
+            log(isHolding ? "Resolve hid its clean feed, holding the last picture" : "Clean feed is back")
+        }
+        guard passes else { return }
+        held = nil
         let isConnected = lock.withLock {
-            stats.captured += 1
             lastFrame = frame
             return connected
         }
@@ -202,6 +241,8 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     }
 
     func stream(_ stopped: SCStream, didStopWithError error: Error) {
+        // Removing the display ends the capture as well.
+        if isStopped { return }
         log("Capture stopped: \(error.localizedDescription). Restarting.")
         Task { @MainActor in
             while !isStopped {
@@ -267,6 +308,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             header.bytesPerRow = UInt32(CVPixelBufferGetBytesPerRow(frame.buffer))
             header.payloadSize = header.bytesPerRow * header.height
             header.mode = frame.mode
+            header.referencePreset = lock.withLock { referencePreset }
             header.wantsReadback = lock.withLock {
                 defer { readbackRequested = false }
                 return readbackRequested

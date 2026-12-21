@@ -46,6 +46,8 @@ public struct Header: Equatable, Sendable {
     public var bytesPerRow: UInt32 = 0
     public var mode: ColorMode = .sdr
     public var wantsReadback = false
+    /// Switch the MacBook to the reference mode that fits `mode`.
+    public var referencePreset = false
     public var payloadSize: UInt32 = 0
 
     public init(type: MessageType) { self.type = type }
@@ -63,7 +65,7 @@ public struct Header: Equatable, Sendable {
         put(height)
         put(bytesPerRow)
         put(mode.rawValue)
-        put(UInt32(wantsReadback ? 1 : 0))
+        put(UInt32((wantsReadback ? 1 : 0) | (referencePreset ? 2 : 0)))
         put(payloadSize)
         out.append(contentsOf: [UInt8](repeating: 0, count: Header.size - out.count))
         return out
@@ -82,7 +84,8 @@ public struct Header: Equatable, Sendable {
         width = u32(32)
         height = u32(36)
         bytesPerRow = u32(40)
-        wantsReadback = u32(48) & 1 == 1
+        wantsReadback = u32(48) & 1 != 0
+        referencePreset = u32(48) & 2 != 0
         payloadSize = u32(52)
         guard Int(payloadSize) <= Header.maxPayload else { return nil }
         if type == .frame || type == .readback {

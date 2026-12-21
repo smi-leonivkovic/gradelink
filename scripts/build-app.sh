@@ -22,5 +22,12 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSLocalNetworkUsageDescription</key><string>GradeLink sends the picture to the other Mac over the Thunderbolt cable.</string>
 </dict></plist>
 PLIST
-codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"
+# With a fixed certificate macOS keeps the Screen Recording permission across builds (scripts/make-signing-identity.sh).
+keychain="$HOME/Library/Keychains/gradelink-signing.keychain-db"
+if [ -z "${CODESIGN_IDENTITY:-}" ] && [ -f "$keychain" ]; then
+    security unlock-keychain -p "$(security find-generic-password -s gradelink-signing -w)" "$keychain"
+    codesign --force --keychain "$keychain" --sign "GradeLink Local Signing" "$app"
+else
+    codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"
+fi
 echo "$app"

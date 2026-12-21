@@ -46,13 +46,13 @@ final class OutputWindow {
         view.layer?.addSublayer(overlay)
     }
 
-    func show(width: Int, height: Int, mode: ColorMode) async {
+    func show(width: Int, height: Int, mode: ColorMode, referencePreset: Bool) async {
         let screen = NSScreen.screens.first {
             CGDisplayIsBuiltin(($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0) != 0
         } ?? NSScreen.main
         guard let screen, let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return }
         displayID = id
-        usePreset(for: mode, on: id)
+        if referencePreset { usePreset(for: mode, on: id) } else { restorePreset() }
         if !window.isVisible, let current = CGDisplayCopyDisplayMode(id), current.pixelWidth != width || current.width * 2 != width {
             // A scaled desktop resolution would resample the picture. macOS puts it back if the app dies.
             let native = displayModes(id).filter { $0.pixelWidth == width && $0.pixelHeight >= height && $0.width * 2 == width }
@@ -138,8 +138,10 @@ final class Receiver: @unchecked Sendable {
     private var latencySum = 0.0
     private var latencyCount = 0
     private var gaps = 0
-    private var format: (width: Int, height: Int, mode: ColorMode)?
+    private var format: (width: Int, height: Int, mode: ColorMode, reference: Bool)?
     private var statsTimer: Timer?
+    private var statusItem: NSStatusItem?
+    private let statusLine = NSMenuItem(title: "Waiting for the Studio on the Thunderbolt cable", action: nil, keyEquivalent: "")
     private var sleepAssertion: IOPMAssertionID = 0
 
     @MainActor
@@ -157,6 +159,15 @@ final class Receiver: @unchecked Sendable {
     @MainActor
     func start() {
         output.restorePreset()
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        statusLine.isEnabled = false
+        menu.addItem(statusLine)
+        menu.addItem(NSMenuItem(title: "Quit GradeLink", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "GradeLink")
+        item.menu = menu
+        statusItem = item
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [output] event in
             if event.keyCode == 53 { NSApp.terminate(nil); return nil } // Esc
             if event.charactersIgnoringModifiers == "s" { output.statsVisible.toggle(); return nil }
@@ -178,7 +189,7 @@ final class Receiver: @unchecked Sendable {
         }
         guard let line, output.isVisible else { return }
         let width = lock.withLock { format?.width ?? 0 }
-        output.setOverlay(line + "\n" + (output.isPixelExact(width: width) ? "1:1 pixels" : "SCALED") + (output.isReferenceMode ? ", reference mode" : ", NO REFERENCE MODE: brightness and gamma not calibrated"))
+        output.setOverlay(line + "\n" + (output.isPixelExact(width: width) ? "1:1 pixels" : "SCALED") + (output.isReferenceMode ? ", reference mode" : ", brightness from the MacBook's own setting"))
     }
 
     private func listenLoop() {
@@ -190,8 +201,10 @@ final class Receiver: @unchecked Sendable {
                 lastError = ""
                 while true {
                     let connection = try listener.accept()
-                    log("Studio connected")
-                    do { try receive(connection) } catch { log("\(error)") }
+                    do { try receive(connection) } catch {
+                        // The Studio looks every 1.5 s whether this app is open. That's no stream.
+                        if lock.withLock({ format != nil }) { log("\(error)") }
+                    }
                     connection.cancel()
                     ended()
                 }
@@ -252,14 +265,15 @@ final class Receiver: @unchecked Sendable {
     }
 
     private func prepareOutput(_ header: Header) {
-        let new = (width: Int(header.width), height: Int(header.height), mode: header.mode)
+        let new = (width: Int(header.width), height: Int(header.height), mode: header.mode, reference: header.referencePreset)
         if let format = lock.withLock({ format }), format == new { return }
         let ready = DispatchSemaphore(value: 0)
         Task { @MainActor in
-            await output.show(width: new.width, height: new.height, mode: new.mode)
+            await output.show(width: new.width, height: new.height, mode: new.mode, referencePreset: new.reference)
             ready.signal()
         }
         ready.wait()
+        if lock.withLock({ format == nil }) { log("Showing the Studio's picture") }
         lock.withLock { format = new }
     }
 
@@ -320,13 +334,14 @@ final class Receiver: @unchecked Sendable {
         }
     }
 
-    /// Gives a dropped connection 3 seconds to come back before the MacBook's own desktop returns.
+    /// Gives a dropped connection 3 seconds to come back. Then the app quits, which puts the MacBook's
+    /// own desktop back, and opening it again starts the next stream.
     private func ended() {
         IOPMAssertionRelease(sleepAssertion)
-        lock.withLock { format = nil }
+        guard lock.withLock({ defer { format = nil }; return format != nil }) else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
-            if lock.withLock({ format == nil }) { output.hide() }
+            if lock.withLock({ format == nil }) { NSApp.terminate(nil) }
         }
     }
 }

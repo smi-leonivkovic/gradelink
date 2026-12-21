@@ -12,6 +12,7 @@ final class CoreTests: XCTestCase {
         h.bytesPerRow = 12096
         h.mode = .hdr
         h.wantsReadback = true
+        h.referencePreset = true
         h.payloadSize = 12096 * 1964
         return h
     }
@@ -112,5 +113,24 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(link.update(reachable: false))
         XCTAssertEqual(link.update(reachable: false), false)
         XCTAssertEqual(link.update(reachable: true), true) // asks again after a replug
+    }
+
+    func testFeedGateHoldsWhileResolveIsInTheBackground() {
+        var gate = FeedGate()
+        XCTAssertTrue(gate.passes(feedVisible: nil, resolveActive: false, now: 0)) // no clean feed in use
+        XCTAssertFalse(gate.passes(feedVisible: true, resolveActive: true, now: 1)) // may still be the desktop
+        XCTAssertTrue(gate.passes(feedVisible: true, resolveActive: true, now: 1.2))
+        XCTAssertFalse(gate.passes(feedVisible: false, resolveActive: false, now: 2))
+        XCTAssertFalse(gate.passes(feedVisible: false, resolveActive: false, now: 3600))
+        XCTAssertFalse(gate.passes(feedVisible: false, resolveActive: true, now: 3601)) // on its way back
+        XCTAssertFalse(gate.passes(feedVisible: true, resolveActive: true, now: 3601.1))
+        XCTAssertTrue(gate.passes(feedVisible: true, resolveActive: true, now: 3601.3))
+    }
+
+    func testFeedGateReleasesWhenTheFeedIsSwitchedOff() {
+        var gate = FeedGate()
+        XCTAssertFalse(gate.passes(feedVisible: false, resolveActive: true, now: 0))
+        XCTAssertTrue(gate.passes(feedVisible: false, resolveActive: true, now: 2))
+        XCTAssertTrue(gate.passes(feedVisible: nil, resolveActive: false, now: 3)) // Resolve quit
     }
 }

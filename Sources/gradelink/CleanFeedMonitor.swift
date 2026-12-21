@@ -1,0 +1,45 @@
+import Cocoa
+import GradeLinkCore
+
+/// Watches Resolve's clean-feed window on the virtual display.
+final class CleanFeedMonitor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var gate = FeedGate()
+    private var windowID: CGWindowID?
+    private var resolveActive = false
+    private var bypassed = false
+
+    /// The test pattern has its own window and needs no Resolve.
+    func setBypassed(_ value: Bool) { lock.withLock { bypassed = value } }
+
+    /// Finds the window. Lists every window, so it runs on the timer and not per frame.
+    @MainActor
+    func refresh(display: CGDirectDisplayID) {
+        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        let bounds = CGDisplayBounds(display)
+        let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        let feed = windows.first { window in
+            guard (window[kCGWindowOwnerName] as? String)?.contains("Resolve") == true, (window[kCGWindowLayer] as? Int ?? 0) >= 1000,
+                  let rect = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: rect) else { return false }
+            return frame == bounds
+        }
+        lock.withLock {
+            resolveActive = front.contains("Resolve")
+            windowID = (feed?[kCGWindowNumber] as? NSNumber)?.uint32Value
+        }
+    }
+
+    func passes() -> Bool {
+        let (id, isBypassed) = lock.withLock { (windowID, bypassed) }
+        if isBypassed { return true }
+        let visible = id.flatMap(Self.isOnScreen)
+        return lock.withLock { gate.passes(feedVisible: visible, resolveActive: resolveActive, now: CACurrentMediaTime()) }
+    }
+
+    private static func isOnScreen(_ id: CGWindowID) -> Bool? {
+        var value = UnsafeRawPointer(bitPattern: UInt(id))
+        guard let ids = CFArrayCreate(nil, &value, 1, nil),
+              let info = (CGWindowListCreateDescriptionFromArray(ids) as? [[CFString: Any]])?.first else { return nil }
+        return info[kCGWindowIsOnscreen] as? Bool ?? false
+    }
+}

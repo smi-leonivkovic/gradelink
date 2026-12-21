@@ -81,6 +81,8 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var referencePreset = false
     private var held: Mailbox.Frame?
     private var isHolding = false
+    private var holdBuffer = HoldBuffer<Mailbox.Frame>()
+    private var focusObserver: NSObjectProtocol?
     private var feedTimer: Timer?
     let feed = CleanFeedMonitor()
     private var readbackRequested = false
@@ -103,6 +105,8 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         lock.withLock { stopped = true; connected = false }
         feedTimer?.invalidate()
         feedTimer = nil
+        if let focusObserver { NSWorkspace.shared.notificationCenter.removeObserver(focusObserver) }
+        focusObserver = nil
         let old = stream
         stream = nil
         Task { try? await old?.stopCapture() }
@@ -146,13 +150,15 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         try await selectNativeMode()
         try await startCapture()
         // Also flushes: a still picture sends no further frame once the feed is back.
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        let check: @Sendable () -> Void = { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, !self.isStopped else { return }
                 self.feed.refresh(display: self.displayID)
                 self.captureQueue.async { self.flushHeld() }
             }
         }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in check() }
+        focusObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in check() }
         RunLoop.main.add(timer, forMode: .common)
         feedTimer = timer
         if let sshTarget { startRemote(sshTarget) }
@@ -199,11 +205,11 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         config.captureDynamicRange = .hdrCanonicalDisplay
         config.colorSpaceName = mode.colorSpaceName
         config.minimumFrameInterval = .zero
-        config.queueDepth = 6
+        config.queueDepth = 8 // up to five stay in use for holding and sending
         config.showsCursor = true
         captureQueue.sync { streamMode = mode }
         lock.withLock { lastFrame = nil }
-        captureQueue.sync { held = nil }
+        captureQueue.sync { held = nil; holdBuffer = HoldBuffer() }
         let new = SCStream(filter: SCContentFilter(display: target, excludingWindows: indicator), configuration: config, delegate: self)
         try new.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
         try await new.startCapture()
@@ -222,16 +228,24 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     }
 
     /// Sends the newest captured frame, unless it would show the desktop instead of Resolve's picture.
-    /// Runs on the capture queue.
+    /// Runs on the capture queue, for every frame and on the timer.
     private func flushHeld() {
-        guard let frame = held else { return }
-        let passes = feed.passes()
+        let passes = feed.passes(), now = CACurrentMediaTime()
         if passes == isHolding {
             isHolding = !passes
-            log(isHolding ? "Resolve hid its clean feed, holding the last picture" : "Clean feed is back")
+            let safe = isHolding ? holdBuffer.hidden() : nil
+            log(isHolding ? "Resolve hid its clean feed, holding \(safe == nil ? "nothing yet" : "the last picture")" : "Clean feed is back")
+            if let safe { send(safe) }
         }
         guard passes else { return }
+        holdBuffer.stillVisible(now: now)
+        guard let frame = held else { return }
         held = nil
+        send(frame)
+        holdBuffer.sent(frame, now: now)
+    }
+
+    private func send(_ frame: Mailbox.Frame) {
         let isConnected = lock.withLock {
             lastFrame = frame
             return connected

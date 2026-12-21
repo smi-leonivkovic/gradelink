@@ -133,4 +133,19 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(gate.passes(feedVisible: false, resolveActive: true, now: 2))
         XCTAssertTrue(gate.passes(feedVisible: nil, resolveActive: false, now: 3)) // Resolve quit
     }
+
+    func testHoldBufferNeverReturnsTheDesktopFrame() {
+        var hold = HoldBuffer<String>()
+        XCTAssertNil(hold.hidden())
+        hold.sent("picture 1", now: 0)
+        hold.stillVisible(now: 0.1)
+        hold.sent("picture 2", now: 0.2)
+        hold.stillVisible(now: 0.3)
+        XCTAssertEqual(hold.safe, "picture 1")
+        hold.stillVisible(now: 0.5) // a still picture gets confirmed without further frames
+        XCTAssertEqual(hold.safe, "picture 2")
+        hold.sent("desktop", now: 5) // got through just before the feed was reported hidden
+        XCTAssertEqual(hold.hidden(), "picture 2")
+        XCTAssertEqual(hold.hidden(), "picture 2")
+    }
 }

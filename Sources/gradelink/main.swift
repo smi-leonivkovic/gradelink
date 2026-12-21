@@ -1,0 +1,106 @@
+import Cocoa
+import GradeLinkCore
+
+let usage = """
+gradelink receive                         MacBook: show the Studio's picture (S: stats, Esc: quit)
+gradelink send --to <ip> [--mode sdr|hdr] Studio: create the display and stream it
+gradelink check --to <ip>                 Studio: measure picture, speed and latency end to end
+  --hz <n>        refresh rate of the virtual display, default 50 (use 48 for 24 fps, 60 for 30)
+  --seconds <n>   length of each speed measurement in check, default 10
+Without a command: receive on a MacBook, otherwise send to the last address used.
+"""
+
+struct Options {
+    var command: String
+    var host: String?
+    var mode = ColorMode.sdr
+    var hz = 50.0
+    var seconds = 10.0
+
+    init(_ arguments: [String]) throws {
+        var rest = arguments[...]
+        // LaunchServices and Xcode add arguments such as -NSDocumentRevisionsDebugMode.
+        if let first = rest.first, !first.hasPrefix("-") {
+            command = first
+            rest = rest.dropFirst()
+        } else {
+            var ids = [CGDirectDisplayID](repeating: 0, count: 16), count: UInt32 = 0
+            CGGetOnlineDisplayList(16, &ids, &count)
+            command = ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 } ? "receive" : "send"
+        }
+        guard ["receive", "send", "check"].contains(command) else { throw LinkError(usage) }
+        while let key = rest.popFirst() {
+            guard let value = rest.popFirst() else { throw LinkError(usage) }
+            switch key {
+            case "--to": host = value
+            case "--mode":
+                guard let mode = ColorMode(name: value) else { throw LinkError(usage) }
+                self.mode = mode
+            case "--hz":
+                guard let hz = Double(value), (24 ... 120).contains(hz) else { throw LinkError(usage) }
+                self.hz = hz
+            case "--seconds":
+                guard let seconds = Double(value), seconds > 0 else { throw LinkError(usage) }
+                self.seconds = seconds
+            default: throw LinkError(usage)
+            }
+        }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let options: Options
+    private var receiver: Receiver?
+    private var menu: SenderMenu?
+
+    init(options: Options) { self.options = options }
+
+    func applicationDidFinishLaunching(_: Notification) {
+        Task { @MainActor in
+            do { try await run() } catch {
+                log("\(error)")
+                if isatty(STDERR_FILENO) == 0, options.command == "send" {
+                    let alert = NSAlert()
+                    alert.messageText = "GradeLink can't start"
+                    alert.informativeText = "\(error)"
+                    NSApp.activate(ignoringOtherApps: true)
+                    alert.runModal()
+                }
+                exit(1)
+            }
+        }
+    }
+
+    private func run() async throws {
+        if options.command == "receive" {
+            receiver = try Receiver()
+            receiver?.start()
+            return
+        }
+        let defaults = UserDefaults.standard
+        guard let host = options.host ?? defaults.string(forKey: "host") else {
+            throw LinkError("First start needs the MacBook's Thunderbolt address: gradelink send --to <ip>")
+        }
+        if options.command == "check" {
+            exit(try await runCheck(host: host, refreshRate: options.hz, seconds: options.seconds) ? 0 : 1)
+        }
+        defaults.set(host, forKey: "host")
+        let sender = Sender(host: host, mode: options.mode, refreshRate: options.hz)
+        try await sender.start()
+        menu = SenderMenu(sender: sender)
+    }
+}
+
+do {
+    let options = try Options(Array(CommandLine.arguments.dropFirst()))
+    setvbuf(stdout, nil, _IOLBF, 0)
+    let delegate = MainActor.assumeIsolated { AppDelegate(options: options) }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
+} catch {
+    print(error)
+    exit(2)
+}

@@ -1,0 +1,76 @@
+@testable import GradeLinkCore
+import XCTest
+
+final class CoreTests: XCTestCase {
+    private func frameHeader() -> Header {
+        var h = Header(type: .frame)
+        h.seq = 0x1_0000_0002
+        h.time = 1234.5678
+        h.time2 = -0.25
+        h.width = 3024
+        h.height = 1964
+        h.bytesPerRow = 12096
+        h.mode = .hdr
+        h.wantsReadback = true
+        h.payloadSize = 12096 * 1964
+        return h
+    }
+
+    func testHeaderRoundTrip() {
+        let bytes = frameHeader().encoded()
+        XCTAssertEqual(bytes.count, Header.size)
+        XCTAssertEqual(Header(bytes), frameHeader())
+    }
+
+    func testHeaderRejectsBadInput() {
+        var bytes = frameHeader().encoded()
+        XCTAssertNil(Header(Array(bytes.dropLast())))
+        bytes[0] ^= 1
+        XCTAssertNil(Header(bytes))
+
+        var wrongSize = frameHeader()
+        wrongSize.payloadSize -= 1
+        XCTAssertNil(Header(wrongSize.encoded()))
+
+        var narrowRows = frameHeader()
+        narrowRows.bytesPerRow = 12092
+        narrowRows.payloadSize = 12092 * 1964
+        XCTAssertNil(Header(narrowRows.encoded()))
+
+        var huge = Header(type: .ping)
+        huge.payloadSize = .max
+        XCTAssertNil(Header(huge.encoded()))
+    }
+
+    func testClockSyncPrefersShortestRoundTrip() throws {
+        var clock = ClockSync()
+        XCTAssertNil(clock.offset)
+        clock.add(pingSent: 10, remote: 110.009, pongReceived: 10.010) // delayed on the way there
+        clock.add(pingSent: 11, remote: 111.0002, pongReceived: 11.0004)
+        XCTAssertEqual(try XCTUnwrap(clock.offset), 100, accuracy: 1e-6)
+    }
+
+    func testPQReferencePoints() {
+        XCTAssertEqual(TestPattern.pqCode(nits: 0), 0)
+        XCTAssertEqual(TestPattern.pqCode(nits: 100), 520)
+        XCTAssertEqual(TestPattern.pqCode(nits: 1000), 769)
+        XCTAssertEqual(TestPattern.pqCode(nits: 10000), 1023)
+    }
+
+    func testPatternRampHasEveryCode() {
+        let p = TestPattern.make(width: 3024, height: 1964, mode: .sdr)
+        let row = 1964 * 6 / 20
+        XCTAssertEqual(Set((0 ..< 3024).map { TestPattern.unpack(p[row * 3024 + $0]).r }).count, 1024)
+    }
+
+    func testCompareFindsSingleCodeError() {
+        let want = TestPattern.make(width: 64, height: 40, mode: .hdr)
+        var got = want
+        XCTAssertEqual(got.withUnsafeBytes { TestPattern.compare(want, $0, width: 64, height: 40, bytesPerRow: 256) }.exactPercent, 100)
+        got[5] = TestPattern.pack(500, 0, 0)
+        let d = got.withUnsafeBytes { TestPattern.compare(want, $0, width: 64, height: 40, bytesPerRow: 256) }
+        XCTAssertFalse(d.passes)
+        let empty = [UInt32]().withUnsafeBytes { TestPattern.compare(want, $0, width: 64, height: 40, bytesPerRow: 256) }
+        XCTAssertFalse(empty.passes)
+    }
+}

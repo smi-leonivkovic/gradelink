@@ -1,0 +1,285 @@
+import Cocoa
+import CVirtualDisplay
+import GradeLinkCore
+import ScreenCaptureKit
+
+struct SenderStats: Sendable {
+    var captured = 0
+    var sent = 0
+    var superseded = 0
+    var bytes = 0
+    /// Capture on the Studio to panel on the MacBook, in seconds.
+    var latencies: [Double] = []
+    /// Draw call on the Studio to panel on the MacBook. Only filled while `drawTime` is set.
+    var drawLatencies: [Double] = []
+}
+
+struct Readback {
+    let mode: ColorMode
+    let width: Int
+    let height: Int
+    let bytesPerRow: Int
+    let pixels: [UInt8]
+}
+
+/// Hands frames from the capture queue to the network thread. Holds only the newest one,
+/// so a slow link costs frames instead of building up delay.
+private final class Mailbox: @unchecked Sendable {
+    struct Frame {
+        let buffer: CVPixelBuffer
+        let time: Double
+        let mode: ColorMode
+        let drawn: Double?
+    }
+
+    private let condition = NSCondition()
+    private var frame: Frame?
+
+    /// Returns true when an unsent frame was replaced.
+    func put(_ new: Frame) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        let replaced = frame != nil
+        frame = new
+        condition.signal()
+        return replaced
+    }
+
+    func take(timeout: Double) -> Frame? {
+        condition.lock()
+        defer { condition.unlock() }
+        if frame == nil { condition.wait(until: Date(timeIntervalSinceNow: timeout)) }
+        defer { frame = nil }
+        return frame
+    }
+}
+
+/// Creates the virtual display, captures it and streams it to the MacBook.
+final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    static let width = 3024
+    static let height = 1964
+
+    let host: String
+    let refreshRate: Double
+    private(set) var displayID: CGDirectDisplayID = 0
+    @MainActor private(set) var mode: ColorMode
+    /// Reads from a captured frame when it was drawn (used by `check`).
+    private var drawTime: (@Sendable (CVPixelBuffer) -> Double?)?
+    private var sentTimes: [UInt64: (captured: Double, drawn: Double)] = [:]
+    var onReadback: (@Sendable (Readback) -> Void)?
+
+    private var display: GLVirtualDisplay?
+    private var stream: SCStream?
+    private let mailbox = Mailbox()
+    private let captureQueue = DispatchQueue(label: "gradelink.capture", qos: .userInteractive)
+    private let lock = NSLock()
+    private var stats = SenderStats()
+    private var lastFrame: Mailbox.Frame?
+    private var streamMode: ColorMode
+    private var connected = false
+    private var readbackRequested = false
+
+    init(host: String, mode: ColorMode, refreshRate: Double) {
+        self.host = host
+        self.mode = mode
+        self.refreshRate = refreshRate
+        streamMode = mode
+    }
+
+    var isConnected: Bool { lock.withLock { connected } }
+
+    /// Numbers since the last call.
+    func takeStats() -> SenderStats {
+        lock.withLock {
+            defer { stats = SenderStats() }
+            return stats
+        }
+    }
+
+    func setDrawTime(_ read: (@Sendable (CVPixelBuffer) -> Double?)?) { captureQueue.sync { drawTime = read } }
+
+    /// Asks for the pixels of the next presented drawable (used by `check`).
+    func requestReadback() { lock.withLock { readbackRequested = true } }
+
+    @MainActor
+    func start() async throws {
+        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+            throw LinkError("Allow GradeLink under System Settings > Privacy & Security > Screen & System Audio Recording, then start it again")
+        }
+        guard let display = GLVirtualDisplay(name: "GradeLink", width: UInt32(Self.width), height: UInt32(Self.height), refreshRate: refreshRate) else {
+            throw LinkError("macOS refused the virtual display (private API, may have changed in an update)")
+        }
+        self.display = display
+        displayID = display.displayID
+        guard await wait(upTo: 8, until: { NSScreen.with(id: display.displayID) != nil }) else {
+            throw LinkError("The virtual display never came online")
+        }
+        try await selectNativeMode()
+        try await startCapture()
+        Thread { [self] in networkLoop() }.start()
+    }
+
+    /// macOS starts the display at 1512 x 982. Without this every pixel would be scaled.
+    @MainActor
+    private func selectNativeMode() async throws {
+        let native = displayModes(displayID).first { $0.pixelWidth == Self.width && $0.pixelHeight == Self.height && $0.width == Self.width }
+        guard let native, CGDisplaySetDisplayMode(displayID, native, nil) == .success else {
+            throw LinkError("The virtual display has no \(Self.width) x \(Self.height) mode")
+        }
+        let id = displayID
+        guard await wait(upTo: 5, until: { NSScreen.with(id: id)?.frame.width == CGFloat(Self.width) }) else {
+            throw LinkError("The virtual display did not switch to \(Self.width) x \(Self.height)")
+        }
+    }
+
+    @MainActor
+    func setMode(_ new: ColorMode) async throws {
+        guard new != mode else { return }
+        mode = new
+        try await startCapture()
+    }
+
+    @MainActor
+    private func startCapture() async throws {
+        if let old = stream {
+            stream = nil
+            try? await old.stopCapture()
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard let target = content.displays.first(where: { $0.displayID == displayID }) else {
+            throw LinkError("The virtual display can't be captured")
+        }
+        // The orange recording dot would otherwise sit in the top right corner of the picture.
+        let indicator = content.windows.filter { $0.title == "StatusIndicator" }
+        let config = SCStreamConfiguration()
+        config.width = Self.width
+        config.height = Self.height
+        config.pixelFormat = kCVPixelFormatType_ARGB2101010LEPacked
+        // HDR range for SDR too: measured, the SDR path is off by up to 7 codes, this one is exact.
+        config.captureDynamicRange = .hdrCanonicalDisplay
+        config.colorSpaceName = mode.colorSpaceName
+        config.minimumFrameInterval = .zero
+        config.queueDepth = 6
+        config.showsCursor = true
+        captureQueue.sync { streamMode = mode }
+        lock.withLock { lastFrame = nil }
+        let new = SCStream(filter: SCContentFilter(display: target, excludingWindows: indicator), configuration: config, delegate: self)
+        try new.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
+        try await new.startCapture()
+        stream = new
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard let buffer = sample.imageBuffer,
+              let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+              info[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
+        // Not SCStreamFrameInfo.displayTime: that lies in the future and makes the latency look like zero.
+        let frame = Mailbox.Frame(buffer: buffer, time: CACurrentMediaTime(), mode: streamMode, drawn: drawTime?(buffer))
+        let isConnected = lock.withLock {
+            stats.captured += 1
+            lastFrame = frame
+            return connected
+        }
+        guard isConnected else { return }
+        if mailbox.put(frame) { lock.withLock { stats.superseded += 1 } }
+    }
+
+    func stream(_ stopped: SCStream, didStopWithError error: Error) {
+        log("Capture stopped: \(error.localizedDescription). Restarting.")
+        Task { @MainActor in
+            while true {
+                try? await Task.sleep(for: .seconds(1))
+                do {
+                    try await startCapture()
+                    return
+                } catch { log("Capture restart failed: \(error)") }
+            }
+        }
+    }
+
+    // MARK: Network thread
+
+    private func networkLoop() {
+        var lastError = ""
+        while true {
+            do {
+                let connection = try Connection.connect(to: host)
+                log("Connected to \(host)")
+                lastError = ""
+                Thread { [weak self] in self?.receiveLoop(connection) }.start()
+                // A still picture produces no new frames, so begin with the last one.
+                if let last = lock.withLock({ connected = true; return lastFrame }) { _ = mailbox.put(last) }
+                defer {
+                    lock.withLock { connected = false }
+                    connection.cancel()
+                }
+                try sendLoop(connection)
+            } catch {
+                if "\(error)" != lastError { log("\(error). Retrying every second.") }
+                lastError = "\(error)"
+            }
+            Thread.sleep(forTimeInterval: 1)
+        }
+    }
+
+    private func sendLoop(_ connection: Connection) throws {
+        var seq: UInt64 = 0
+        while lock.withLock({ connected }) {
+            guard let frame = mailbox.take(timeout: 0.5) else { continue }
+            seq += 1
+            CVPixelBufferLockBaseAddress(frame.buffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(frame.buffer, .readOnly) }
+            var header = Header(type: .frame)
+            header.seq = seq
+            header.time = frame.time
+            header.width = UInt32(CVPixelBufferGetWidth(frame.buffer))
+            header.height = UInt32(CVPixelBufferGetHeight(frame.buffer))
+            header.bytesPerRow = UInt32(CVPixelBufferGetBytesPerRow(frame.buffer))
+            header.payloadSize = header.bytesPerRow * header.height
+            header.mode = frame.mode
+            header.wantsReadback = lock.withLock {
+                defer { readbackRequested = false }
+                return readbackRequested
+            }
+            if let drawn = frame.drawn { lock.withLock { sentTimes[seq] = (frame.time, drawn) } }
+            try connection.send(header, payload: UnsafeRawBufferPointer(start: CVPixelBufferGetBaseAddress(frame.buffer), count: Int(header.payloadSize)))
+            lock.withLock {
+                stats.sent += 1
+                stats.bytes += Int(header.payloadSize)
+            }
+        }
+        throw LinkError("Connection lost")
+    }
+
+    private func receiveLoop(_ connection: Connection) {
+        do {
+            while true {
+                let header = try connection.readHeader()
+                switch header.type {
+                case .ping:
+                    var pong = Header(type: .pong)
+                    pong.time = header.time
+                    pong.time2 = CACurrentMediaTime()
+                    try connection.send(pong)
+                case .presented:
+                    lock.withLock {
+                        guard stats.latencies.count < 10000 else { return }
+                        stats.latencies.append(header.time)
+                        if let sent = sentTimes.removeValue(forKey: header.seq) {
+                            stats.drawLatencies.append(sent.captured + header.time - sent.drawn)
+                        }
+                    }
+                case .readback:
+                    var pixels = [UInt8](repeating: 0, count: Int(header.payloadSize))
+                    try pixels.withUnsafeMutableBytes(connection.read(into:))
+                    onReadback?(Readback(mode: header.mode, width: Int(header.width), height: Int(header.height), bytesPerRow: Int(header.bytesPerRow), pixels: pixels))
+                case .frame, .pong:
+                    throw LinkError("Unexpected message")
+                }
+            }
+        } catch {
+            lock.withLock { connected = false }
+            connection.cancel()
+        }
+    }
+}

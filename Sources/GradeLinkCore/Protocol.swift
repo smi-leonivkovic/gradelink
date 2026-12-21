@@ -1,0 +1,91 @@
+import CoreGraphics
+import Foundation
+
+/// How the 10-bit codes on the wire are to be read. Both use P3-D65 primaries.
+public enum ColorMode: UInt32, Sendable {
+    /// Display P3, sRGB curve. Rec.709 material is converted into it by the system on the Studio.
+    case sdr = 0
+    /// P3-D65 with the ST 2084 (PQ) curve, absolute: 1.0 linear is 100 nits.
+    case hdr = 1
+
+    public init?(name: String) {
+        switch name {
+        case "sdr": self = .sdr
+        case "hdr": self = .hdr
+        default: return nil
+        }
+    }
+
+    public var name: String { self == .sdr ? "SDR" : "HDR PQ" }
+    public var colorSpaceName: CFString { self == .sdr ? CGColorSpace.displayP3 : CGColorSpace.displayP3_PQ }
+}
+
+public enum MessageType: UInt32, Sendable {
+    case frame = 1 // Studio -> MacBook, payload: pixels
+    case presented = 2 // MacBook -> Studio, time: when the frame hit the panel (receiver clock)
+    case ping = 3 // MacBook -> Studio, time: receiver clock
+    case pong = 4 // Studio -> MacBook, time: echoed ping, time2: sender clock
+    case readback = 5 // MacBook -> Studio, payload: pixels of the drawable that was presented
+}
+
+/// Fixed 64-byte little-endian header in front of every message.
+public struct Header: Equatable, Sendable {
+    public static let size = 64
+    public static let magic: UInt32 = 0x314B_4C47 // "GLK1"
+    /// 8K at 4 bytes per pixel. Anything larger is a corrupt or hostile header.
+    public static let maxPayload = 7680 * 4320 * 4
+
+    public var type: MessageType
+    public var seq: UInt64 = 0
+    public var time: Double = 0
+    public var time2: Double = 0
+    public var width: UInt32 = 0
+    public var height: UInt32 = 0
+    public var bytesPerRow: UInt32 = 0
+    public var mode: ColorMode = .sdr
+    public var wantsReadback = false
+    public var payloadSize: UInt32 = 0
+
+    public init(type: MessageType) { self.type = type }
+
+    public func encoded() -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(Header.size)
+        func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { out.append(contentsOf: $0) } }
+        put(Header.magic)
+        put(type.rawValue)
+        put(seq)
+        put(time.bitPattern)
+        put(time2.bitPattern)
+        put(width)
+        put(height)
+        put(bytesPerRow)
+        put(mode.rawValue)
+        put(UInt32(wantsReadback ? 1 : 0))
+        put(payloadSize)
+        out.append(contentsOf: [UInt8](repeating: 0, count: Header.size - out.count))
+        return out
+    }
+
+    public init?(_ bytes: [UInt8]) {
+        guard bytes.count == Header.size else { return nil }
+        func u32(_ at: Int) -> UInt32 { (0 ..< 4).reduce(0) { $0 | UInt32(bytes[at + $1]) << (8 * UInt32($1)) } }
+        func u64(_ at: Int) -> UInt64 { UInt64(u32(at)) | UInt64(u32(at + 4)) << 32 }
+        guard u32(0) == Header.magic, let type = MessageType(rawValue: u32(4)), let mode = ColorMode(rawValue: u32(44)) else { return nil }
+        self.type = type
+        self.mode = mode
+        seq = u64(8)
+        time = Double(bitPattern: u64(16))
+        time2 = Double(bitPattern: u64(24))
+        width = u32(32)
+        height = u32(36)
+        bytesPerRow = u32(40)
+        wantsReadback = u32(48) & 1 == 1
+        payloadSize = u32(52)
+        guard Int(payloadSize) <= Header.maxPayload else { return nil }
+        if type == .frame || type == .readback {
+            guard width > 0, height > 0, UInt64(bytesPerRow) >= UInt64(width) * 4,
+                  UInt64(bytesPerRow) * UInt64(height) == UInt64(payloadSize) else { return nil }
+        }
+    }
+}

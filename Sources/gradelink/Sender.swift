@@ -236,6 +236,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             let safe = isHolding ? holdBuffer.hidden() : nil
             log(isHolding ? "Resolve hid its clean feed, holding \(safe == nil ? "nothing yet" : "the last picture")" : "Clean feed is back")
             if let safe { send(safe) }
+            if isHolding, let folder = ProcessInfo.processInfo.environment["GRADELINK_DUMP"] { dumpShownFrame(to: folder) }
         }
         guard passes else { return }
         holdBuffer.stillVisible(now: now)
@@ -243,6 +244,16 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         held = nil
         send(frame)
         holdBuffer.sent(frame, now: now)
+    }
+
+    /// Debugging: what the MacBook still shows a second after the hold began.
+    private func dumpShownFrame(to folder: String) {
+        captureQueue.asyncAfter(deadline: .now() + 1) { [self] in
+            guard let frame = lock.withLock({ lastFrame }), let space = CGColorSpace(name: frame.mode.colorSpaceName) else { return }
+            let image = CIImage(cvPixelBuffer: frame.buffer, options: [.colorSpace: space]).transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))
+            let file = URL(fileURLWithPath: folder).appendingPathComponent("hold-\(Int(Date().timeIntervalSince1970)).png")
+            try? CIContext().writePNGRepresentation(of: image, to: file, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        }
     }
 
     private func send(_ frame: Mailbox.Frame) {

@@ -148,4 +148,15 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(hold.hidden(), "picture 2")
         XCTAssertEqual(hold.hidden(), "picture 2")
     }
+
+    func testFeedGateHoldsDuringMissionControl() {
+        var gate = FeedGate()
+        _ = gate.passes(feedVisible: true, resolveActive: true, now: 0)
+        XCTAssertTrue(gate.passes(feedVisible: true, resolveActive: true, now: 1))
+        XCTAssertFalse(gate.passes(feedVisible: true, resolveActive: true, overlay: true, now: 2)) // draws over a visible feed
+        XCTAssertFalse(gate.passes(feedVisible: false, resolveActive: true, overlay: true, now: 9)) // however long it stays
+        XCTAssertFalse(gate.passes(feedVisible: true, resolveActive: true, now: 9.5)) // still fading
+        XCTAssertFalse(gate.passes(feedVisible: true, resolveActive: true, now: 9.8))
+        XCTAssertTrue(gate.passes(feedVisible: true, resolveActive: true, now: 10))
+    }
 }

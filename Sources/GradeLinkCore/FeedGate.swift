@@ -5,18 +5,28 @@ public struct FeedGate: Sendable {
     static let settle = 0.12
     /// Resolve in front without a feed for this long means it was switched off on purpose.
     static let release = 1.5
+    /// Mission Control and App Exposé fade out for about this long after their window is gone.
+    static let overlayFade = 0.7
 
     private var visibleSince: Double?
     private var activeSince: Double?
+    private var overlayEnd = -Double.infinity
 
     public init() {}
 
     /// `feedVisible` is nil when Resolve has no clean feed on the display.
-    public mutating func passes(feedVisible: Bool?, resolveActive: Bool, now: Double) -> Bool {
+    /// `overlay`: Mission Control or App Exposé is up. They draw over the feed, which still counts as visible.
+    public mutating func passes(feedVisible: Bool?, resolveActive: Bool, overlay: Bool = false, now: Double) -> Bool {
+        if overlay { overlayEnd = now }
         activeSince = resolveActive ? activeSince ?? now : nil
         guard let feedVisible else {
             visibleSince = nil
             return true
+        }
+        if now - overlayEnd < Self.overlayFade {
+            visibleSince = nil
+            activeSince = nil
+            return false
         }
         if feedVisible {
             let since = visibleSince ?? now

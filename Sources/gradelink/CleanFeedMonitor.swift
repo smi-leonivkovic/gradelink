@@ -8,6 +8,7 @@ final class CleanFeedMonitor: @unchecked Sendable {
     private var windowID: CGWindowID?
     private var resolveActive = false
     private var bypassed = false
+    private var overlay = false
 
     /// The test pattern has its own window and needs no Resolve.
     func setBypassed(_ value: Bool) { lock.withLock { bypassed = value } }
@@ -23,7 +24,12 @@ final class CleanFeedMonitor: @unchecked Sendable {
                   let rect = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: rect) else { return false }
             return frame == bounds
         }
+        let isOverlay = windows.contains { window in
+            guard window[kCGWindowIsOnscreen] as? Bool == true, let name = window[kCGWindowName] as? String else { return false }
+            return name == "ExposeShieldWindow" || name == "Offscreen Wallpaper Window"
+        }
         lock.withLock {
+            overlay = isOverlay
             resolveActive = front.contains("Resolve")
             windowID = (feed?[kCGWindowNumber] as? NSNumber)?.uint32Value
         }
@@ -33,7 +39,7 @@ final class CleanFeedMonitor: @unchecked Sendable {
         let (id, isBypassed) = lock.withLock { (windowID, bypassed) }
         if isBypassed { return true }
         let visible = id.flatMap(Self.isOnScreen)
-        return lock.withLock { gate.passes(feedVisible: visible, resolveActive: resolveActive, now: CACurrentMediaTime()) }
+        return lock.withLock { gate.passes(feedVisible: visible, resolveActive: resolveActive, overlay: overlay, now: CACurrentMediaTime()) }
     }
 
     private static func isOnScreen(_ id: CGWindowID) -> Bool? {

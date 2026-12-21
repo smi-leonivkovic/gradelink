@@ -17,7 +17,6 @@ final class OutputWindow {
 
     init(device: MTLDevice) {
         layer.device = device
-        layer.pixelFormat = .bgr10a2Unorm
         layer.framebufferOnly = false
         layer.isOpaque = true
         layer.maximumDrawableCount = 3
@@ -52,10 +51,10 @@ final class OutputWindow {
         } ?? NSScreen.main
         guard let screen, let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return }
         displayID = id
-        if !window.isVisible, let current = CGDisplayCopyDisplayMode(id), current.pixelWidth != width || current.pixelHeight != height {
+        if !window.isVisible, let current = CGDisplayCopyDisplayMode(id), current.pixelWidth != width || current.width * 2 != width {
             // A scaled desktop resolution would resample the picture. macOS puts it back if the app dies.
-            let native = displayModes(id).filter { $0.pixelWidth == width && $0.pixelHeight == height && $0.width * 2 == width }
-                .max { $0.refreshRate < $1.refreshRate }
+            let native = displayModes(id).filter { $0.pixelWidth == width && $0.pixelHeight >= height && $0.width * 2 == width }
+                .max { ($0.pixelHeight, $0.refreshRate) < ($1.pixelHeight, $1.refreshRate) }
             if let native, CGDisplaySetDisplayMode(id, native, nil) == .success {
                 originalMode = current
                 _ = await wait(upTo: 3) { NSScreen.with(id: id).map { Int($0.frame.width * $0.backingScaleFactor) == width } ?? false }
@@ -68,9 +67,11 @@ final class OutputWindow {
         window.setFrame(frame, display: true)
         layer.contentsScale = scale
         layer.drawableSize = CGSize(width: width, height: height)
+        layer.pixelFormat = mode == .sdr ? .rgba16Float : .bgr10a2Unorm
         layer.colorspace = CGColorSpace(name: mode.colorSpaceName)
         let size = CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale)
-        layer.frame = CGRect(x: 0, y: frame.height - size.height, width: size.width, height: size.height)
+        // At the bottom, so a picture shorter than the panel starts below the notch.
+        layer.frame = CGRect(x: 0, y: 0, width: size.width, height: size.height)
         overlay.contentsScale = scale
         overlay.frame = CGRect(x: 20, y: 20, width: 480, height: 100)
         CATransaction.commit()
@@ -147,7 +148,7 @@ final class Receiver: @unchecked Sendable {
             defer { frames = 0; bytes = 0; latencySum = 0; latencyCount = 0 }
             guard let format else { return nil }
             let latency = latencyCount > 0 ? String(format: "%.0f ms", latencySum / Double(latencyCount) * 1000) : "–"
-            return String(format: "%@  %d x %d  10-bit\n%d fps  %.1f Gbit/s  latency %@\nmissed frames %d", format.mode.name, format.width, format.height, frames, Double(bytes) * 8 / 1e9, latency, gaps)
+            return String(format: "%@  %d x %d\n%d fps  %.1f Gbit/s  latency %@\nmissed frames %d", format.mode.name, format.width, format.height, frames, Double(bytes) * 8 / 1e9, latency, gaps)
         }
         guard let line, output.isVisible else { return }
         let width = lock.withLock { format?.width ?? 0 }

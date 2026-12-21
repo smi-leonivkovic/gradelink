@@ -1,11 +1,12 @@
 import CoreGraphics
 import Foundation
 
-/// How the 10-bit codes on the wire are to be read. Both use P3-D65 primaries.
+/// How the pixels on the wire are to be read. Both use P3-D65 primaries.
 public enum ColorMode: UInt32, Sendable {
-    /// Display P3, sRGB curve. Rec.709 material is converted into it by the system on the Studio.
+    /// Display P3, sRGB curve, half float. Rec.709 material is converted into it by the system on the Studio.
+    /// 10 bits aren't enough here: gamma 2.4 shadows then lose about 100 of 1024 levels (measured).
     case sdr = 0
-    /// P3-D65 with the ST 2084 (PQ) curve, absolute: 1.0 linear is 100 nits.
+    /// P3-D65 with the ST 2084 (PQ) curve, 10-bit, absolute: 1.0 linear is 100 nits.
     case hdr = 1
 
     public init?(name: String) {
@@ -16,6 +17,7 @@ public enum ColorMode: UInt32, Sendable {
         }
     }
 
+    public var bytesPerPixel: Int { self == .sdr ? 8 : 4 }
     public var name: String { self == .sdr ? "SDR" : "HDR PQ" }
     public var colorSpaceName: CFString { self == .sdr ? CGColorSpace.displayP3 : CGColorSpace.displayP3_PQ }
 }
@@ -31,9 +33,9 @@ public enum MessageType: UInt32, Sendable {
 /// Fixed 64-byte little-endian header in front of every message.
 public struct Header: Equatable, Sendable {
     public static let size = 64
-    public static let magic: UInt32 = 0x314B_4C47 // "GLK1"
-    /// 8K at 4 bytes per pixel. Anything larger is a corrupt or hostile header.
-    public static let maxPayload = 7680 * 4320 * 4
+    public static let magic: UInt32 = 0x324B_4C47 // "GLK2"
+    /// 8K at 8 bytes per pixel. Anything larger is a corrupt or hostile header.
+    public static let maxPayload = 7680 * 4320 * 8
 
     public var type: MessageType
     public var seq: UInt64 = 0
@@ -84,7 +86,7 @@ public struct Header: Equatable, Sendable {
         payloadSize = u32(52)
         guard Int(payloadSize) <= Header.maxPayload else { return nil }
         if type == .frame || type == .readback {
-            guard width > 0, height > 0, UInt64(bytesPerRow) >= UInt64(width) * 4,
+            guard width > 0, height > 0, UInt64(bytesPerRow) >= UInt64(width) * UInt64(mode.bytesPerPixel),
                   UInt64(bytesPerRow) * UInt64(height) == UInt64(payloadSize) else { return nil }
         }
     }

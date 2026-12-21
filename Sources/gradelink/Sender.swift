@@ -56,8 +56,8 @@ private final class Mailbox: @unchecked Sendable {
 
 /// Creates the virtual display, captures it and streams it to the MacBook.
 final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    static let width = 3024
-    static let height = 1964
+    let width = 3024
+    let height: Int
 
     let host: String
     let refreshRate: Double
@@ -79,7 +79,8 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var connected = false
     private var readbackRequested = false
 
-    init(host: String, mode: ColorMode, refreshRate: Double) {
+    init(host: String, mode: ColorMode, refreshRate: Double, height: Int = 1964) {
+        self.height = height
         self.host = host
         self.mode = mode
         self.refreshRate = refreshRate
@@ -106,7 +107,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             throw LinkError("Allow GradeLink under System Settings > Privacy & Security > Screen & System Audio Recording, then start it again")
         }
-        guard let display = GLVirtualDisplay(name: "GradeLink", width: UInt32(Self.width), height: UInt32(Self.height), refreshRate: refreshRate) else {
+        guard let display = GLVirtualDisplay(name: "GradeLink", width: UInt32(width), height: UInt32(height), refreshRate: refreshRate) else {
             throw LinkError("macOS refused the virtual display (private API, may have changed in an update)")
         }
         self.display = display
@@ -122,13 +123,13 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     /// macOS starts the display at 1512 x 982. Without this every pixel would be scaled.
     @MainActor
     private func selectNativeMode() async throws {
-        let native = displayModes(displayID).first { $0.pixelWidth == Self.width && $0.pixelHeight == Self.height && $0.width == Self.width }
+        let native = displayModes(displayID).first { $0.pixelWidth == width && $0.pixelHeight == height && $0.width == width }
         guard let native, CGDisplaySetDisplayMode(displayID, native, nil) == .success else {
-            throw LinkError("The virtual display has no \(Self.width) x \(Self.height) mode")
+            throw LinkError("The virtual display has no \(width) x \(height) mode")
         }
         let id = displayID
-        guard await wait(upTo: 5, until: { NSScreen.with(id: id)?.frame.width == CGFloat(Self.width) }) else {
-            throw LinkError("The virtual display did not switch to \(Self.width) x \(Self.height)")
+        guard await wait(upTo: 5, until: { NSScreen.with(id: id)?.frame.width == CGFloat(width) }) else {
+            throw LinkError("The virtual display did not switch to \(width) x \(height)")
         }
     }
 
@@ -152,9 +153,9 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         // The orange recording dot would otherwise sit in the top right corner of the picture.
         let indicator = content.windows.filter { $0.title == "StatusIndicator" }
         let config = SCStreamConfiguration()
-        config.width = Self.width
-        config.height = Self.height
-        config.pixelFormat = kCVPixelFormatType_ARGB2101010LEPacked
+        config.width = width
+        config.height = height
+        config.pixelFormat = mode == .sdr ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_ARGB2101010LEPacked
         // HDR range for SDR too: measured, the SDR path is off by up to 7 codes, this one is exact.
         config.captureDynamicRange = .hdrCanonicalDisplay
         config.colorSpaceName = mode.colorSpaceName

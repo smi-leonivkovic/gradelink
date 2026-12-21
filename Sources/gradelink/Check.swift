@@ -10,17 +10,18 @@ private final class ReadbackBox: @unchecked Sendable {
 
 /// Measures the whole chain: pattern on the virtual display -> capture -> cable -> drawable on the MacBook -> back.
 @MainActor
-func runCheck(host: String, refreshRate: Double, seconds: Double) async throws -> Bool {
-    let sender = Sender(host: host, mode: .sdr, refreshRate: refreshRate)
+func runCheck(host: String, refreshRate: Double, seconds: Double, height: Int) async throws -> Bool {
+    let sender = Sender(host: host, mode: .sdr, refreshRate: refreshRate, height: height)
     let box = ReadbackBox()
     sender.onReadback = { box.put($0) }
     try await sender.start()
     guard await wait(upTo: 10, until: { sender.isConnected }) else { throw LinkError("No receiver at \(host). Start GradeLink on the MacBook first") }
     var passed = true
-    for mode in [ColorMode.sdr, .hdr] {
+    let cases: [(name: String, mode: ColorMode, grayGamma: Double?)] = [("SDR", .sdr, nil), ("SDR Rec.709-A ramp", .sdr, 1.961), ("HDR PQ", .hdr, nil)]
+    for (name, mode, grayGamma) in cases {
         try await sender.setMode(mode)
         guard let screen = NSScreen.with(id: sender.displayID) else { throw LinkError("The virtual display is gone") }
-        let pattern = try PatternWindow(screen: screen, mode: mode)
+        let pattern = try PatternWindow(screen: screen, mode: mode, grayGamma: grayGamma)
         defer { pattern.close() }
         try await Task.sleep(for: .seconds(2))
 
@@ -30,13 +31,18 @@ func runCheck(host: String, refreshRate: Double, seconds: Double) async throws -
             sender.requestReadback()
             _ = await wait(upTo: 3) { result = box.take(); return result != nil }
         }
-        guard let result, result.mode == mode, result.width == Sender.width, result.height == Sender.height else { throw LinkError("No picture came back from the MacBook") }
+        guard let result, result.mode == mode, result.width == sender.width, result.height == sender.height else { throw LinkError("No picture came back from the MacBook") }
         let d = result.pixels.withUnsafeBytes {
-            TestPattern.compare(pattern.pixels, $0, width: result.width, height: result.height, bytesPerRow: result.bytesPerRow)
+            TestPattern.compare(pattern.pixels, $0, width: result.width, height: result.height, bytesPerRow: result.bytesPerRow,
+                                mode: mode, decode: grayGamma.map(TestPattern.grayDecoder(gamma:)) ?? { $0 })
         }
-        print(String(format: "%@: %@  largest error %d code(s), %.3f%% exact, %d samples", mode.name, d.passes ? "PASS" : "FAIL", d.largest, d.exactPercent, d.samples))
+        print(String(format: "%@: %@  largest error %d code(s), %.3f%% exact, %d samples", name, d.passes ? "PASS" : "FAIL", d.largest, d.exactPercent, d.samples))
         if d.largest > 1 { print("  worst: \(d.worst)") }
 
+        if grayGamma != nil {
+            passed = passed && d.passes
+            continue
+        }
         let stamps = pattern.stamps
         pattern.stamped = true
         sender.setDrawTime { stamps.drawTime(of: $0) }

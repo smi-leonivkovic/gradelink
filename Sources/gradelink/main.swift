@@ -6,6 +6,7 @@ gradelink receive                         MacBook: show the Studio's picture (S:
 gradelink send --to <ip> [--mode sdr|hdr] Studio: create the display and stream it
 gradelink check --to <ip>                 Studio: measure picture, speed and latency end to end
   --hz <n>        refresh rate of the virtual display, default 50 (use 48 for 24 fps, 60 for 30)
+  --below-notch yes  3024 x 1890 instead of 1964, so the notch covers nothing (for 3:2 and vertical)
   --seconds <n>   length of each speed measurement in check, default 10
 Without a command: receive on a MacBook, otherwise send to the last address used.
 """
@@ -16,6 +17,7 @@ struct Options {
     var mode = ColorMode.sdr
     var hz = 50.0
     var seconds = 10.0
+    var height = 1964
 
     init(_ arguments: [String]) throws {
         var rest = arguments[...]
@@ -39,6 +41,9 @@ struct Options {
             case "--hz":
                 guard let hz = Double(value), (24 ... 120).contains(hz) else { throw LinkError(usage) }
                 self.hz = hz
+            case "--below-notch":
+                guard ["yes", "no"].contains(value) else { throw LinkError(usage) }
+                height = value == "yes" ? 1890 : 1964
             case "--seconds":
                 guard let seconds = Double(value), seconds > 0 else { throw LinkError(usage) }
                 self.seconds = seconds
@@ -83,10 +88,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             throw LinkError("First start needs the MacBook's Thunderbolt address: gradelink send --to <ip>")
         }
         if options.command == "check" {
-            exit(try await runCheck(host: host, refreshRate: options.hz, seconds: options.seconds) ? 0 : 1)
+            exit(try await runCheck(host: host, refreshRate: options.hz, seconds: options.seconds, height: options.height) ? 0 : 1)
         }
         defaults.set(host, forKey: "host")
-        let sender = Sender(host: host, mode: options.mode, refreshRate: options.hz)
+        let sender = Sender(host: host, mode: options.mode, refreshRate: options.hz, height: options.height)
         try await sender.start()
         menu = SenderMenu(sender: sender)
     }

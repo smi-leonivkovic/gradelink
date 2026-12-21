@@ -61,7 +61,6 @@ public enum TestPattern {
     public struct Difference: Sendable {
         public var samples = 0
         public var exact = 0
-        public var offByOne = 0
         public var largest = 0
         public var worst = ""
         public var exactPercent: Double { samples == 0 ? 0 : 100 * Double(exact) / Double(samples) }
@@ -69,18 +68,43 @@ public enum TestPattern {
         public var passes: Bool { samples > 0 && largest <= 1 }
     }
 
+    /// Every gray code once per 1024 columns, for material with a pure power curve such as Rec.709-A.
+    public static func grayRamp(width: Int, height: Int) -> [UInt32] {
+        (0 ..< width * height).map { let v = ($0 % width) * 1024 / width; return pack(v, v, v) }
+    }
+
+    /// Reads one pixel as it is on the wire, as 10-bit codes.
+    public static func codes(_ row: UnsafeRawPointer, _ x: Int, mode: ColorMode, decode: (Double) -> Double = { $0 }) -> (r: Int, g: Int, b: Int) {
+        guard mode == .sdr else { return unpack(row.loadUnaligned(fromByteOffset: x * 4, as: UInt32.self)) }
+        func code(_ channel: Int) -> Int {
+            let value = Double(Float16(bitPattern: row.loadUnaligned(fromByteOffset: x * 8 + channel * 2, as: UInt16.self)))
+            // A broken pixel must fail the comparison, not crash it.
+            return value.isFinite ? Int((min(max(decode(value), -1), 2) * 1023).rounded()) : -1023
+        }
+        return (code(0), code(1), code(2))
+    }
+
+    /// Display P3 gray value back to the code of a source with a pure power curve.
+    public static func grayDecoder(gamma: Double) -> (Double) -> Double {
+        { value in
+            let linear = value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            return pow(max(linear, 0), 1 / gamma)
+        }
+    }
+
     /// Compares every channel of every pixel.
-    public static func compare(_ want: [UInt32], _ got: UnsafeRawBufferPointer, width: Int, height: Int, bytesPerRow: Int) -> Difference {
+    public static func compare(_ want: [UInt32], _ got: UnsafeRawBufferPointer, width: Int, height: Int, bytesPerRow: Int,
+                               mode: ColorMode, decode: (Double) -> Double = { $0 }) -> Difference {
         var d = Difference()
-        guard want.count == width * height, got.count >= bytesPerRow * height, bytesPerRow >= width * 4 else { return d }
+        guard want.count == width * height, got.count >= bytesPerRow * height, bytesPerRow >= width * mode.bytesPerPixel,
+              let base = got.baseAddress else { return d }
         for y in 0 ..< height {
             for x in 0 ..< width {
                 let w = unpack(want[y * width + x])
-                let g = unpack(got.loadUnaligned(fromByteOffset: y * bytesPerRow + x * 4, as: UInt32.self))
+                let g = codes(base + y * bytesPerRow, x, mode: mode, decode: decode)
                 for delta in [abs(w.r - g.r), abs(w.g - g.g), abs(w.b - g.b)] {
                     d.samples += 1
                     if delta == 0 { d.exact += 1 }
-                    if delta == 1 { d.offByOne += 1 }
                     if delta > d.largest {
                         d.largest = delta
                         d.worst = "x\(x) y\(y) want \(w) got \(g)"

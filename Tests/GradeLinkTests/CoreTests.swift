@@ -66,11 +66,37 @@ final class CoreTests: XCTestCase {
     func testCompareFindsSingleCodeError() {
         let want = TestPattern.make(width: 64, height: 40, mode: .hdr)
         var got = want
-        XCTAssertEqual(got.withUnsafeBytes { TestPattern.compare(want, $0, width: 64, height: 40, bytesPerRow: 256) }.exactPercent, 100)
+        XCTAssertEqual(got.withUnsafeBytes { TestPattern.compare(want, $0, width: 64, height: 40, bytesPerRow: 256, mode: .hdr) }.exactPercent, 100)
         got[5] = TestPattern.pack(500, 0, 0)
-        let d = got.withUnsafeBytes { TestPattern.compare(want, $0, width: 64, height: 40, bytesPerRow: 256) }
+        let d = got.withUnsafeBytes { TestPattern.compare(want, $0, width: 64, height: 40, bytesPerRow: 256, mode: .hdr) }
         XCTAssertFalse(d.passes)
-        let empty = [UInt32]().withUnsafeBytes { TestPattern.compare(want, $0, width: 64, height: 40, bytesPerRow: 256) }
+        let empty = [UInt32]().withUnsafeBytes { TestPattern.compare(want, $0, width: 64, height: 40, bytesPerRow: 256, mode: .hdr) }
         XCTAssertFalse(empty.passes)
+    }
+
+    func testSDRNeedsEightBytesPerPixel() {
+        var h = frameHeader()
+        h.mode = .sdr
+        XCTAssertNil(Header(h.encoded()))
+        h.bytesPerRow *= 2
+        h.payloadSize *= 2
+        XCTAssertEqual(Header(h.encoded()), h)
+    }
+
+    /// The reason SDR is sent as half float.
+    func testHalfFloatKeepsEveryRec709ACode() {
+        let decode = TestPattern.grayDecoder(gamma: 1.961)
+        for code in 0 ..< 1024 {
+            let linear = pow(Double(code) / 1023, 1.961)
+            let p3 = linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1 / 2.4) - 0.055
+            let half = Float16(p3).bitPattern
+            let got = [half, half, half, Float16(1).bitPattern].withUnsafeBytes { TestPattern.codes($0.baseAddress!, 0, mode: .sdr, decode: decode) }
+            XCTAssertEqual(got.g, code)
+        }
+    }
+
+    func testBrokenHalfFloatFailsInsteadOfCrashing() {
+        let nan = [UInt16](repeating: Float16.nan.bitPattern, count: 4)
+        XCTAssertEqual(nan.withUnsafeBytes { TestPattern.codes($0.baseAddress!, 0, mode: .sdr) }.r, -1023)
     }
 }

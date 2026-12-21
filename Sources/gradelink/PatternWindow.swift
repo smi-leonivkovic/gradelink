@@ -16,13 +16,14 @@ final class PatternWindow: NSObject {
     /// Writes a frame number into the first 16 pixels, so a captured frame can be traced to its draw call.
     var stamped = false
 
-    init(screen: NSScreen, mode: ColorMode) throws {
+    /// `grayGamma` shows a gray ramp tagged as Rec.709 with that power curve instead of the P3 pattern.
+    init(screen: NSScreen, mode: ColorMode, grayGamma: Double? = nil) throws {
         let width = Int(screen.frame.width), height = Int(screen.frame.height)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgr10a2Unorm, width: width, height: height, mipmapped: false)
         descriptor.storageMode = .shared
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
               let texture = device.makeTexture(descriptor: descriptor) else { throw LinkError("No Metal device") }
-        let pixels = TestPattern.make(width: width, height: height, mode: mode)
+        let pixels = grayGamma == nil ? TestPattern.make(width: width, height: height, mode: mode) : TestPattern.grayRamp(width: width, height: height)
         pixels.withUnsafeBytes {
             texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: width * 4)
         }
@@ -37,7 +38,7 @@ final class PatternWindow: NSObject {
         layer.isOpaque = true
         layer.contentsScale = 1
         layer.drawableSize = CGSize(width: width, height: height)
-        layer.colorspace = CGColorSpace(name: mode.colorSpaceName)
+        layer.colorspace = grayGamma.flatMap(Self.rec709(gamma:)) ?? CGColorSpace(name: mode.colorSpaceName)
         layer.wantsExtendedDynamicRangeContent = true
         let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
         view.layer = layer
@@ -50,6 +51,12 @@ final class PatternWindow: NSObject {
         window.orderFrontRegardless()
         link = screen.displayLink(target: self, selector: #selector(draw))
         link?.add(to: .main, forMode: .common)
+    }
+
+    private static func rec709(gamma: Double) -> CGColorSpace? {
+        let white: [CGFloat] = [0.95047, 1, 1.08883], black: [CGFloat] = [0, 0, 0]
+        let matrix: [CGFloat] = [0.4124564, 0.2126729, 0.0193339, 0.3575761, 0.7151522, 0.1191920, 0.1804375, 0.0721750, 0.9503041]
+        return CGColorSpace(calibratedRGBWhitePoint: white, blackPoint: black, gamma: [gamma, gamma, gamma], matrix: matrix)
     }
 
     @objc private func draw() {
@@ -94,7 +101,8 @@ final class DrawStamps: @unchecked Sendable {
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let row = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-        let number = (0 ..< Self.bits).reduce(0) { $0 | (TestPattern.unpack(row.load(fromByteOffset: $1 * 4, as: UInt32.self)).g > 511 ? 1 << $1 : 0) }
+        let mode: ColorMode = CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_64RGBAHalf ? .sdr : .hdr
+        let number = (0 ..< Self.bits).reduce(0) { $0 | (TestPattern.codes(row, $1, mode: mode).g > 511 ? 1 << $1 : 0) }
         return lock.withLock { times.removeValue(forKey: number) }
     }
 }

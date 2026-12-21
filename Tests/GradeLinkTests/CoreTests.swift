@@ -99,4 +99,18 @@ final class CoreTests: XCTestCase {
         let nan = [UInt16](repeating: Float16.nan.bitPattern, count: 4)
         XCTAssertEqual(nan.withUnsafeBytes { TestPattern.codes($0.baseAddress!, 0, mode: .sdr) }.r, -1023)
     }
+
+    func testLinkStateIgnoresHiccupsAndReportsOnce() {
+        var link = LinkState()
+        XCTAssertNil(link.update(reachable: false))
+        XCTAssertEqual(link.update(reachable: true), true)
+        XCTAssertNil(link.update(reachable: true))
+        XCTAssertNil(link.update(reachable: false))
+        XCTAssertNil(link.update(reachable: false))
+        XCTAssertNil(link.update(reachable: true)) // back in time, no event
+        XCTAssertNil(link.update(reachable: false))
+        XCTAssertNil(link.update(reachable: false))
+        XCTAssertEqual(link.update(reachable: false), false)
+        XCTAssertEqual(link.update(reachable: true), true) // asks again after a replug
+    }
 }

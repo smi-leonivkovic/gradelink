@@ -77,6 +77,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var lastFrame: Mailbox.Frame?
     private var streamMode: ColorMode
     private var connected = false
+    private var stopped = false
     private var readbackRequested = false
     /// SSH target of the MacBook. Set: the receiver is started from here.
     var sshTarget: String?
@@ -87,6 +88,18 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         self.mode = mode
         self.refreshRate = refreshRate
         streamMode = mode
+    }
+
+    private var isStopped: Bool { lock.withLock { stopped } }
+
+    /// Ends the stream and removes the virtual display. The MacBook goes back to its own desktop.
+    @MainActor
+    func stop() {
+        lock.withLock { stopped = true; connected = false }
+        let old = stream
+        stream = nil
+        Task { try? await old?.stopCapture() }
+        display = nil
     }
 
     var isConnected: Bool { lock.withLock { connected } }
@@ -191,8 +204,9 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     func stream(_ stopped: SCStream, didStopWithError error: Error) {
         log("Capture stopped: \(error.localizedDescription). Restarting.")
         Task { @MainActor in
-            while true {
+            while !isStopped {
                 try? await Task.sleep(for: .seconds(1))
+                if isStopped { return }
                 do {
                     try await startCapture()
                     return
@@ -203,9 +217,9 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
 
     /// Tries until it worked once. Not after that, so Esc on the MacBook stays off.
     func startRemote(_ target: String) {
-        Thread {
+        Thread { [self] in
             var reported = false
-            while !RemoteReceiver.start(target: target) {
+            while !isStopped, !RemoteReceiver.start(target: target) {
                 if !reported { log("Can't start GradeLink on \(target) over SSH. Trying every 5 s.") }
                 reported = true
                 Thread.sleep(forTimeInterval: 5)
@@ -217,21 +231,21 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
 
     private func networkLoop() {
         var lastError = ""
-        while true {
+        while !isStopped {
             do {
                 let connection = try Connection.connect(to: host)
                 log("Connected to \(host)")
                 lastError = ""
                 Thread { [weak self] in self?.receiveLoop(connection) }.start()
                 // A still picture produces no new frames, so begin with the last one.
-                if let last = lock.withLock({ connected = true; return lastFrame }) { _ = mailbox.put(last) }
+                if let last = lock.withLock({ connected = !stopped; return lastFrame }) { _ = mailbox.put(last) }
                 defer {
                     lock.withLock { connected = false }
                     connection.cancel()
                 }
                 try sendLoop(connection)
             } catch {
-                if "\(error)" != lastError { log("\(error). Retrying every second.") }
+                if !isStopped, "\(error)" != lastError { log("\(error). Retrying every second.") }
                 lastError = "\(error)"
             }
             Thread.sleep(forTimeInterval: 1)

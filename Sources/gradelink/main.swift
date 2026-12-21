@@ -1,5 +1,6 @@
 import Cocoa
 import GradeLinkCore
+import ServiceManagement
 
 let usage = """
 gradelink receive                         MacBook: show the Studio's picture (S: stats, Esc: quit)
@@ -10,7 +11,8 @@ gradelink check --to <ip>                 Studio: measure picture, speed and lat
   --hz <n>        refresh rate of the virtual display, default 50 (use 48 for 24 fps, 60 for 30)
   --below-notch no  full 3024 x 1964, the notch then covers part of 3:2 and vertical pictures (default yes: 3024 x 1890)
   --seconds <n>   length of each speed measurement in check, default 10
-Without a command: receive on a MacBook, otherwise send to the last address used.
+Without a command (opening the app): receive on a MacBook. On any other Mac, wait in the menu bar and
+ask when the MacBook is connected.
 """
 
 struct Options {
@@ -31,9 +33,9 @@ struct Options {
         } else {
             var ids = [CGDirectDisplayID](repeating: 0, count: 16), count: UInt32 = 0
             CGGetOnlineDisplayList(16, &ids, &count)
-            command = ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 } ? "receive" : "send"
+            command = ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 } ? "receive" : "wait"
         }
-        guard ["receive", "send", "check"].contains(command) else { throw LinkError(usage) }
+        guard ["receive", "send", "wait", "check"].contains(command) else { throw LinkError(usage) }
         while let key = rest.popFirst() {
             guard let value = rest.popFirst() else { throw LinkError(usage) }
             switch key {
@@ -69,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             do { try await run() } catch {
                 log("\(error)")
-                if isatty(STDERR_FILENO) == 0, options.command == "send" {
+                if isatty(STDERR_FILENO) == 0, options.command == "wait" {
                     let alert = NSAlert()
                     alert.messageText = "GradeLink can't start"
                     alert.informativeText = "\(error)"
@@ -98,10 +100,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         defaults.set(host, forKey: "host")
         if let ssh = options.ssh { defaults.set(ssh, forKey: "ssh") }
-        let sender = Sender(host: host, mode: options.mode, refreshRate: options.hz, height: options.height)
-        sender.sshTarget = defaults.string(forKey: "ssh")
-        try await sender.start()
-        menu = SenderMenu(sender: sender)
+        if options.command == "wait", !defaults.bool(forKey: "loginItemOffered") {
+            // It can only ask on connect while it runs. Once, so switching it off in the menu lasts.
+            defaults.set(true, forKey: "loginItemOffered")
+            do { try SMAppService.mainApp.register() } catch { log("Open at login: \(error)") }
+        }
+        let options = options, target = defaults.string(forKey: "ssh")
+        menu = SenderMenu(host: host, mode: options.mode, startNow: options.command == "send") { mode in
+            let sender = Sender(host: host, mode: mode, refreshRate: options.hz, height: options.height)
+            sender.sshTarget = target
+            return sender
+        }
     }
 }
 

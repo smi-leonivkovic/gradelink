@@ -22,15 +22,16 @@ Not measured: the light coming off the panel. That needs a meter.
 
 ## Start
 
-Open **GradeLink** on the Studio. That's all. It
+GradeLink waits in the Studio's menu bar and opens at login. Connect the MacBook by Thunderbolt and it asks **Use the MacBook as a grading monitor?** Yes
 
 - creates the display and starts the receiver on the MacBook over SSH,
-- switches the MacBook to its native resolution and the matching reference mode (HDTV Video for SDR, HDR Video for HDR),
-- puts the MacBook's own resolution and preset back when you quit.
+- switches the MacBook to its native resolution and the matching reference mode (HDTV Video for SDR, HDR Video for HDR).
+
+Unplug it or choose Stop, and the display is gone and the MacBook has its own resolution and preset back. It asks again at the next connect.
 
 Then in Resolve: Workspace > Video Clean Feed > GradeLink. **Use Mac display color profiles for viewers** must be on, for HDR also **Use 10-bit precision in viewers if available**.
 
-SDR or HDR, test pattern and quit are in the menu bar. On the MacBook `S` shows stats, `Esc` quits.
+SDR or HDR, test pattern, stop and Open at login are in the menu bar. On the MacBook `S` shows stats, `Esc` quits.
 
 ## Set up once
 

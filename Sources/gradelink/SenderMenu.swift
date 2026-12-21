@@ -10,6 +10,7 @@ final class SenderMenu: NSObject {
     private let sdr = NSMenuItem(title: "SDR (Rec.709)", action: #selector(useSDR), keyEquivalent: "")
     private let hdr = NSMenuItem(title: "HDR (PQ, P3-D65)", action: #selector(useHDR), keyEquivalent: "")
     private let patternItem = NSMenuItem(title: "Test pattern", action: #selector(togglePattern), keyEquivalent: "")
+    private let remoteItem = NSMenuItem(title: "Start on the MacBook", action: #selector(startRemote), keyEquivalent: "")
     private var pattern: PatternWindow?
     private var timer: Timer?
     private var lastUpdate = CACurrentMediaTime()
@@ -20,7 +21,7 @@ final class SenderMenu: NSObject {
         let menu = NSMenu()
         menu.autoenablesItems = false
         status.isEnabled = false
-        for entry in [status, .separator(), sdr, hdr, .separator(), patternItem, .separator()] {
+        for entry in [status, .separator(), sdr, hdr, .separator(), patternItem, remoteItem, .separator()] {
             entry.target = self
             menu.addItem(entry)
         }
@@ -30,6 +31,7 @@ final class SenderMenu: NSObject {
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.update() } }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        remoteItem.isHidden = sender.sshTarget == nil
         update()
     }
 
@@ -49,6 +51,8 @@ final class SenderMenu: NSObject {
         let latency = s.latencies.isEmpty ? "" : String(format: ", %.0f ms", s.latencies.reduce(0, +) / Double(s.latencies.count) * 1000)
         status.title = String(format: "%.0f fps, %.1f Gbit/s%@", Double(s.sent) / elapsed, Double(s.bytes) * 8 / elapsed / 1e9, latency)
     }
+
+    @objc private func startRemote() { if let target = sender.sshTarget { sender.startRemote(target) } }
 
     @objc private func useSDR() { change(to: .sdr) }
     @objc private func useHDR() { change(to: .hdr) }

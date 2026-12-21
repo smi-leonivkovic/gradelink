@@ -1,0 +1,5 @@
+module CVirtualDisplay {
+    header "CVirtualDisplay.h"
+    header "DisplayPreset.h"
+    export *
+}

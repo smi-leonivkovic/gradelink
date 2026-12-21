@@ -3,10 +3,12 @@ import GradeLinkCore
 
 let usage = """
 gradelink receive                         MacBook: show the Studio's picture (S: stats, Esc: quit)
-gradelink send --to <ip> [--mode sdr|hdr] Studio: create the display and stream it
+gradelink send [--to <ip>] [--ssh <host>]  Studio: create the display and stream it. --ssh starts the MacBook side.
+    Both are remembered, so afterwards opening the app is enough.
+  --mode sdr|hdr  default sdr
 gradelink check --to <ip>                 Studio: measure picture, speed and latency end to end
   --hz <n>        refresh rate of the virtual display, default 50 (use 48 for 24 fps, 60 for 30)
-  --below-notch yes  3024 x 1890 instead of 1964, so the notch covers nothing (for 3:2 and vertical)
+  --below-notch no  full 3024 x 1964, the notch then covers part of 3:2 and vertical pictures (default yes: 3024 x 1890)
   --seconds <n>   length of each speed measurement in check, default 10
 Without a command: receive on a MacBook, otherwise send to the last address used.
 """
@@ -17,7 +19,8 @@ struct Options {
     var mode = ColorMode.sdr
     var hz = 50.0
     var seconds = 10.0
-    var height = 1964
+    var height = 1890
+    var ssh: String?
 
     init(_ arguments: [String]) throws {
         var rest = arguments[...]
@@ -35,6 +38,7 @@ struct Options {
             guard let value = rest.popFirst() else { throw LinkError(usage) }
             switch key {
             case "--to": host = value
+            case "--ssh": ssh = value
             case "--mode":
                 guard let mode = ColorMode(name: value) else { throw LinkError(usage) }
                 self.mode = mode
@@ -77,6 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_: Notification) { receiver?.stop() }
+
     private func run() async throws {
         if options.command == "receive" {
             receiver = try Receiver()
@@ -91,7 +97,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(try await runCheck(host: host, refreshRate: options.hz, seconds: options.seconds, height: options.height) ? 0 : 1)
         }
         defaults.set(host, forKey: "host")
+        if let ssh = options.ssh { defaults.set(ssh, forKey: "ssh") }
         let sender = Sender(host: host, mode: options.mode, refreshRate: options.hz, height: options.height)
+        sender.sshTarget = defaults.string(forKey: "ssh")
         try await sender.start()
         menu = SenderMenu(sender: sender)
     }
@@ -104,7 +112,12 @@ do {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.delegate = delegate
-    withExtendedLifetime(delegate) { app.run() }
+    // Without this, `kill` would leave the MacBook in the reference preset.
+    signal(SIGTERM, SIG_IGN)
+    let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    terminate.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+    terminate.resume()
+    withExtendedLifetime((delegate, terminate)) { app.run() }
 } catch {
     print(error)
     exit(2)

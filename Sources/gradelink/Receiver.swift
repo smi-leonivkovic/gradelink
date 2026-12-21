@@ -1,4 +1,5 @@
 import Cocoa
+import CVirtualDisplay
 import GradeLinkCore
 import IOKit.pwr_mgt
 import Metal
@@ -51,6 +52,7 @@ final class OutputWindow {
         } ?? NSScreen.main
         guard let screen, let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return }
         displayID = id
+        usePreset(for: mode, on: id)
         if !window.isVisible, let current = CGDisplayCopyDisplayMode(id), current.pixelWidth != width || current.width * 2 != width {
             // A scaled desktop resolution would resample the picture. macOS puts it back if the app dies.
             let native = displayModes(id).filter { $0.pixelWidth == width && $0.pixelHeight >= height && $0.width * 2 == width }
@@ -83,6 +85,25 @@ final class OutputWindow {
         if !isPixelExact(width: width) { log("Warning: the panel is not at \(width) x \(height), the picture is being scaled") }
     }
 
+    /// Fixed brightness and gamma while the picture is on. The user's own preset comes back in `hide`.
+    private func usePreset(for mode: ColorMode, on id: CGDirectDisplayID) {
+        guard let current = GLActiveDisplayPreset(id) else { return }
+        let wanted = mode == .sdr ? "BT.1886" : "ST 2084"
+        if current.contains(wanted) { return }
+        if UserDefaults.standard.string(forKey: Self.presetKey) == nil { UserDefaults.standard.set(current, forKey: Self.presetKey) }
+        if !GLSetDisplayPreset(id, wanted) { log("Could not switch the display preset to \(wanted)") }
+    }
+
+    /// Stored on disk, so it also comes back after a crash.
+    private static let presetKey = "presetBeforeGradeLink"
+
+    func restorePreset() {
+        guard let saved = UserDefaults.standard.string(forKey: Self.presetKey) else { return }
+        let builtIn = NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }
+            .first { CGDisplayIsBuiltin($0) != 0 }
+        if let id = displayID ?? builtIn, GLSetDisplayPreset(id, saved) { UserDefaults.standard.removeObject(forKey: Self.presetKey) }
+    }
+
     func isPixelExact(width: Int) -> Bool {
         guard let id = displayID, let screen = NSScreen.with(id: id) else { return false }
         return Int(screen.frame.width * screen.backingScaleFactor) == width
@@ -97,6 +118,7 @@ final class OutputWindow {
 
     func hide() {
         window.orderOut(nil)
+        restorePreset()
         if let id = displayID, let originalMode { CGDisplaySetDisplayMode(id, originalMode, nil) }
         originalMode = nil
     }
@@ -130,7 +152,11 @@ final class Receiver: @unchecked Sendable {
     }
 
     @MainActor
+    func stop() { output.hide() }
+
+    @MainActor
     func start() {
+        output.restorePreset()
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [output] event in
             if event.keyCode == 53 { NSApp.terminate(nil); return nil } // Esc
             if event.charactersIgnoringModifiers == "s" { output.statsVisible.toggle(); return nil }

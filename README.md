@@ -20,31 +20,31 @@ The link itself carries about 36 Gbit/s. Repeat the measurement with `gradelink 
 
 Not measured: the light coming off the panel. That needs a meter.
 
-## Set up
+## Start
 
-Needs macOS 15 or later and Xcode on the Mac that builds.
+Open **GradeLink** on the Studio. That's all. It
+
+- creates the display and starts the receiver on the MacBook over SSH,
+- switches the MacBook to its native resolution and the matching reference mode (HDTV Video for SDR, HDR Video for HDR),
+- puts the MacBook's own resolution and preset back when you quit.
+
+Then in Resolve: Workspace > Video Clean Feed > GradeLink. **Use Mac display color profiles for viewers** must be on, for HDR also **Use 10-bit precision in viewers if available**.
+
+SDR or HDR, test pattern and quit are in the menu bar. On the MacBook `S` shows stats, `Esc` quits.
+
+## Set up once
+
+Needs macOS 15 or later, Xcode on the Mac that builds, and SSH with a key from the Studio to the MacBook.
 
 ```sh
-scripts/deploy.sh <ssh target of the MacBook>   # builds, copies the app to ~/Applications there, starts the receiver
-dist/GradeLink.app/Contents/MacOS/gradelink send --to <MacBook's Thunderbolt Bridge IP>
+scripts/deploy.sh <ssh host of the MacBook>          # builds, installs to ~/Applications on the MacBook
+cp -R dist/GradeLink.app ~/Applications/
+~/Applications/GradeLink.app/Contents/MacOS/gradelink send --to <MacBook's Thunderbolt Bridge IP> --ssh <ssh host>
 ```
 
-macOS asks once for Screen Recording on the Studio. The app is signed ad hoc, so it asks again after a rebuild. Set `CODESIGN_IDENTITY` to a real certificate to avoid that.
+Address and host are remembered. macOS asks once for Screen Recording on the Studio. The app is signed ad hoc, so it asks again after a rebuild. Set `CODESIGN_IDENTITY` to a real certificate to avoid that.
 
-After the first start, opening the app is enough: it receives on a MacBook, and on any other Mac it sends to the last address.
-
-## Use with Resolve
-
-1. MacBook: System Settings > Displays > Preset. **HDTV Video (BT.709-BT.1886)** for SDR, **HDR Video (P3-ST 2084)** for HDR. Without a reference mode, brightness depends on the slider.
-2. Resolve > Preferences > General: **Use Mac display color profiles for viewers** on. For HDR also **Use 10-bit precision in viewers if available**.
-3. Resolve > Workspace > Video Clean Feed > GradeLink.
-4. Pick SDR or HDR in the GradeLink menu.
-
-Set the refresh rate to a multiple of the timeline: `--hz 50` for 25 fps (default), `48` for 24, `60` for 30.
-
-3:2 and vertical timelines fill the panel's full height, so the notch covers part of the picture. `--below-notch yes` uses 3024 x 1890 below it, still 1:1.
-
-On the MacBook: `S` shows stats, `Esc` quits.
+Options: `--hz 50` fits 25 fps (default), `48` for 24, `60` for 30. The picture is 3024 x 1890, below the notch. `--below-notch no` uses the full 3024 x 1964, where the notch covers part of 3:2 and vertical pictures.
 
 ## Test pattern
 
@@ -63,7 +63,7 @@ Patches for a meter, left to right. HDR: 0, 1, 5, 10, 48, 100, 203, 400, 600, 10
 
 ## Limits
 
-- `CGVirtualDisplay` is a private API. A macOS update can break it.
+- `CGVirtualDisplay` and the preset switch (`MonitorPanel`) are private APIs. A macOS update can break them.
 - No authentication or encryption. The socket is pinned to `bridge0`, so whoever is on the cable can send a picture.
 - One direction only: no mouse or keyboard back.
 - Not a replacement for a calibrated reference monitor on a DeckLink or UltraStudio for final HDR delivery.

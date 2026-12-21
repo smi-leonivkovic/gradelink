@@ -78,8 +78,10 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var streamMode: ColorMode
     private var connected = false
     private var readbackRequested = false
+    /// SSH target of the MacBook. Set: the receiver is started from here.
+    var sshTarget: String?
 
-    init(host: String, mode: ColorMode, refreshRate: Double, height: Int = 1964) {
+    init(host: String, mode: ColorMode, refreshRate: Double, height: Int = 1890) {
         self.height = height
         self.host = host
         self.mode = mode
@@ -117,6 +119,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         }
         try await selectNativeMode()
         try await startCapture()
+        if let sshTarget { startRemote(sshTarget) }
         Thread { [self] in networkLoop() }.start()
     }
 
@@ -198,6 +201,18 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         }
     }
 
+    /// Tries until it worked once. Not after that, so Esc on the MacBook stays off.
+    func startRemote(_ target: String) {
+        Thread {
+            var reported = false
+            while !RemoteReceiver.start(target: target) {
+                if !reported { log("Can't start GradeLink on \(target) over SSH. Trying every 5 s.") }
+                reported = true
+                Thread.sleep(forTimeInterval: 5)
+            }
+        }.start()
+    }
+
     // MARK: Network thread
 
     private func networkLoop() {
@@ -264,7 +279,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
                     try connection.send(pong)
                 case .presented:
                     lock.withLock {
-                        guard stats.latencies.count < 10000 else { return }
+                        guard stats.latencies.count < 1_000_000 else { return }
                         stats.latencies.append(header.time)
                         if let sent = sentTimes.removeValue(forKey: header.seq) {
                             stats.drawLatencies.append(sent.captured + header.time - sent.drawn)

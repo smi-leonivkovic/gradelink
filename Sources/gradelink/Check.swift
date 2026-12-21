@@ -56,10 +56,10 @@ func runCheck(host: String, refreshRate: Double, seconds: Double, height: Int) a
         let sorted = s.drawLatencies.sorted()
         func percentile(_ p: Double) -> Double { sorted.isEmpty ? .nan : sorted[Int(Double(sorted.count - 1) * p)] * 1000 }
         let fps = Double(s.sent) / elapsed
-        let inTime = percentile(0.99) < 80 && sorted.count > s.sent / 2
+        let inTime = percentile(0.99) < 80 && Double(sorted.count) > Double(s.sent) * 0.98
         let smooth = fps >= 25 && s.superseded == 0
         print(String(format: "  %.1f fps, %.2f Gbit/s, superseded %d of %d captured  %@", fps, Double(s.bytes) * 8 / elapsed / 1e9, s.superseded, s.captured, smooth ? "PASS" : "FAIL"))
-        print(String(format: "  draw to panel median %.1f ms, 99%% %.1f ms, max %.1f ms (%d frames)  %@", percentile(0.5), percentile(0.99), percentile(1), sorted.count, inTime ? "PASS" : "FAIL"))
+        print(String(format: "  draw to panel median %.1f ms, 99%% %.1f ms, max %.1f ms, %d of %d frames shown  %@", percentile(0.5), percentile(0.99), percentile(1), sorted.count, s.sent, inTime ? "PASS" : "FAIL"))
         passed = passed && d.passes && inTime && smooth
     }
     return passed

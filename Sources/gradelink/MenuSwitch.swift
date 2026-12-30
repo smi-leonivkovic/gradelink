@@ -50,6 +50,8 @@ final class MenuSwitch: NSObject {
     private let followItem = NSMenuItem(title: "Start with Resolve", action: #selector(toggleFollow), keyEquivalent: "")
     private let pickItem = NSMenuItem(title: "Pick Clean Feed Automatically", action: #selector(togglePick), keyEquivalent: "")
     private let topItem = NSMenuItem(title: "Keep Window on Top", action: #selector(toggleTop), keyEquivalent: "")
+    private let snapItem = NSMenuItem(title: "Snap to Screen Edges", action: #selector(toggleSnap), keyEquivalent: "")
+    private var layoutMenu = NSMenuItem()
     private let rateItems = Settings.rates.map { NSMenuItem(title: $0.title, action: #selector(chooseRate), keyEquivalent: "") }
     private let colorItems = ["SDR (Rec.709)", "HDR (PQ, P3-D65)"].map { NSMenuItem(title: $0, action: #selector(chooseColor), keyEquivalent: "") }
     private let isLaptop = NSScreen.builtIn != nil
@@ -79,19 +81,27 @@ final class MenuSwitch: NSObject {
             add("Send to a MacBook…", #selector(sendToMacBook)).image = NSImage(systemSymbolName: "cable.connector", accessibilityDescription: nil)
         }
         menu.addItem(.separator())
+        layoutMenu = submenu("Window Position", WindowLayout.menuItems(target: self, action: #selector(chooseLayout)))
+        layoutMenu.image = NSImage(systemSymbolName: "rectangle.inset.topright.filled", accessibilityDescription: nil)
+        menu.addItem(layoutMenu)
+        powerItem.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
+        followItem.image = NSImage(systemSymbolName: "play.rectangle", accessibilityDescription: nil)
         powerItem.target = self
         powerItem.keyEquivalentModifierMask = [.control, .option, .command]
         menu.addItem(powerItem)
-        followItem.target = self
         followItem.toolTip = "Opens the window when Resolve starts and closes it when Resolve quits. Also switches on Open at Login."
-        menu.addItem(followItem)
         menu.addItem(.separator())
-        menu.addItem(submenu("Settings", settingsEntries()))
-        menu.addItem(NSMenuItem(title: "Quit GradeLink", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
+        let settings = submenu("Settings", settingsEntries())
+        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        menu.addItem(settings)
+        let quit = NSMenuItem("Quit GradeLink", #selector(NSApplication.terminate), symbol: "xmark.rectangle", target: nil)
+        quit.keyEquivalent = "q"
+        menu.addItem(quit)
         item.menu = menu
         let center = DistributedNotificationCenter.default()
         center.addObserver(self, selector: #selector(remoteOn), name: Self.onNotification, object: nil)
         center.addObserver(self, selector: #selector(switchOff), name: Self.offNotification, object: nil)
+        center.addObserver(self, selector: #selector(formatChanged), name: Settings.formatChanged, object: nil)
         registerHotKey()
         watchResolve()
         update()
@@ -105,11 +115,15 @@ final class MenuSwitch: NSObject {
         colorMenu = submenu("", colorItems)
         let about = NSMenuItem(title: "GradeLink \(appVersion)", action: nil, keyEquivalent: "")
         about.isEnabled = false
-        return [pickItem, topItem, loginItem, .separator(),
+        for (entry, symbol) in [(pickItem, "wand.and.stars"), (topItem, "pin"), (snapItem, "rectangle.dashed"), (loginItem, "person.crop.circle"),
+                                (rateMenu, "film"), (colorMenu, "paintpalette")] {
+            entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        }
+        snapItem.toolTip = "Let go of the window near an edge and it goes there. Hold Option to place it freely."
+        return [followItem, pickItem, topItem, snapItem, loginItem, .separator(),
                 rateMenu, colorMenu, .separator(),
-                NSMenuItem(title: "Reset Window Position", action: #selector(resetWindow), keyEquivalent: ""),
-                NSMenuItem(title: "Show Log", action: #selector(showLog), keyEquivalent: ""),
-                NSMenuItem(title: "Help", action: #selector(showHelp), keyEquivalent: ""), about]
+                NSMenuItem("Show Log", #selector(showLog), symbol: "doc.text", target: self),
+                NSMenuItem("Help", #selector(showHelp), symbol: "questionmark.circle", target: self), about]
     }
 
     private func submenu(_ title: String, _ entries: [NSMenuItem]) -> NSMenuItem {
@@ -122,6 +136,15 @@ final class MenuSwitch: NSObject {
         let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         parent.submenu = submenu
         return parent
+    }
+
+    /// Also after the window was resized from tall to wide.
+    @objc private func formatChanged(_ note: Notification) {
+        guard case .local = running, let choice = (note.object as? String).flatMap(Choice.init(name:)), case let .local(format) = choice else { return }
+        running = choice
+        last = choice
+        Settings.window = format
+        update()
     }
 
     private func watchResolve() {
@@ -175,13 +198,14 @@ final class MenuSwitch: NSObject {
         update()
     }
 
-    @objc private func resetWindow() {
-        // Also the places of windows that aren't open.
-        for format in [StreamFormat.vertical, .wide] {
-            let size = format.size()
-            NSWindow.removeFrame(usingName: "GradeLink picture \(size.width)x\(size.height)")
-        }
-        Settings.tellWindow(Settings.resetWindow)
+    @objc private func toggleSnap() {
+        Settings.snaps.toggle()
+        update()
+    }
+
+    @objc private func chooseLayout(_ entry: NSMenuItem) {
+        guard let layout = entry.representedObject as? String else { return }
+        Settings.tellWindow(Settings.layoutPrefix + layout)
     }
 
     @objc private func chooseRate(_ entry: NSMenuItem) {
@@ -276,6 +300,8 @@ final class MenuSwitch: NSObject {
         last = choice
         if case let .local(format) = choice { Settings.window = format }
         guard child == nil else {
+            // The window can do that itself, without closing.
+            if case .local = running, case let .local(format) = choice, choice != running { return Settings.tellWindow(Settings.formatPrefix + format.rawValue) }
             next = choice
             terminateChild()
             return
@@ -370,6 +396,8 @@ final class MenuSwitch: NSObject {
         colorMenu.title = "Color: " + (Settings.isHDR ? "HDR" : "SDR")
         followItem.state = Settings.followsResolve ? .on : .off
         pickItem.state = Settings.picksFeed ? .on : .off
+        if case .local = running { layoutMenu.isEnabled = true } else { layoutMenu.isEnabled = false }
+        snapItem.state = Settings.snaps ? .on : .off
         topItem.state = Settings.staysOnTop ? .on : .off
         for entry in rateItems { entry.state = entry.tag == Settings.rate ? .on : .off }
         for entry in colorItems { entry.state = (entry.tag == 1) == Settings.isHDR ? .on : .off }

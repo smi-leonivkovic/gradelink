@@ -1,4 +1,5 @@
 import Cocoa
+import GradeLinkCore
 
 let logFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/GradeLink.log")
 let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -118,6 +119,13 @@ func displayModes(_ id: CGDirectDisplayID) -> [CGDisplayMode] {
     return CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
 }
 
+/// Not `CGDisplayIsOnline`: that also says yes to displays that are gone.
+func isOnline(_ id: CGDirectDisplayID) -> Bool {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 32), count: UInt32 = 0
+    CGGetOnlineDisplayList(32, &ids, &count)
+    return ids.prefix(Int(count)).contains(id)
+}
+
 /// Waits on the main actor until `condition` holds.
 @MainActor
 func wait(upTo seconds: Double, until condition: () -> Bool) async -> Bool {
@@ -134,4 +142,26 @@ final class KeyWindow: NSPanel {
     /// Off in a window: Resolve keeps its shortcuts.
     var takesKeyboard = true
     override var canBecomeKey: Bool { takesKeyboard }
+    /// Panels report themselves as floating palettes, which window managers such as Rectangle leave alone.
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? { .standardWindow }
+}
+
+extension NSMenuItem {
+    convenience init(_ title: String, _ action: Selector?, symbol: String, target: AnyObject?) {
+        self.init(title: title, action: action, keyEquivalent: "")
+        self.target = target
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    }
+}
+
+extension WindowLayout {
+    /// The same list in the menu bar and in the window's own menu.
+    @MainActor
+    static func menuItems(target: AnyObject, action: Selector) -> [NSMenuItem] {
+        allCases.map { layout in
+            let entry = NSMenuItem(layout.title, action, symbol: layout.symbol, target: target)
+            entry.representedObject = layout.rawValue
+            return entry
+        }
+    }
 }

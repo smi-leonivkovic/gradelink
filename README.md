@@ -29,13 +29,17 @@ Without Accessibility, choose it in Resolve yourself: Workspace > Video Clean Fe
 
 The window plays live while Resolve is in front. Resolve hides its clean feed as soon as another app is in front, so the window keeps the last frame. Point at it and press **Back to Resolve** to go on. Clicking or dragging the window itself doesn't take Resolve out of front.
 
-The window is only the picture. Its close button appears when you point at it, a right-click shows stats.
+The window is only the picture. Its close button appears when you point at it, a right-click has positions and stats.
 
-In the menu bar, the last two entries are under **Settings**:
+In the menu bar under **Settings**:
 
 - **Start with Resolve** opens the window when Resolve starts and closes it when Resolve quits. It also switches on **Open at Login**, because GradeLink has to be running to notice.
 - **Pick Clean Feed Automatically** presses the button for you, once per start of Resolve. Needs Accessibility.
 - **Frame Rate** matches the display to your timeline. **Color** switches between SDR and HDR (PQ). Both restart the window.
+
+**Window Position** puts the window into a corner, onto a side or into the center of the screen it is on. A right-click on the window has the same list. Let go of the window near an edge and it snaps there, hold Option to place it freely. Window managers such as Rectangle work too when you drag the window to an edge. Their keyboard shortcuts don't, because they act on the app in front and that stays Resolve.
+
+Resize it to any shape: wider than tall switches to 16:9, taller than wide to 9:16. Resolve gets one square 1920 x 1920 display for both, so nothing changes there. After an update from 0.1, restart Resolve once: until then it keeps its old feed size, and 16:9 has fewer pixels.
 
 The window remembers its place and size per format. The picture is scaled to the window, so use it for framing and reference, not for 1:1 pixels.
 

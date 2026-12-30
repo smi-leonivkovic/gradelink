@@ -9,6 +9,8 @@ final class CleanFeedMonitor: @unchecked Sendable {
     private var resolveActive = false
     private var bypassed = false
     private var overlay = false
+    /// Where on the display Resolve draws, from the top left. Stays when the feed goes away.
+    @MainActor private(set) var area: CGRect?
     private var resolveRunning = false
     private var activeSince: Double?
 
@@ -25,20 +27,24 @@ final class CleanFeedMonitor: @unchecked Sendable {
         let running = NSWorkspace.shared.runningApplications.contains { $0.activationPolicy == .regular && $0.localizedName?.contains("DaVinci Resolve") == true }
         let bounds = CGDisplayBounds(display)
         let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        let onlyOnDisplay = lock.withLock { gate.requiresFeed }
         let feed = windows.first { window in
             guard (window[kCGWindowOwnerName] as? String)?.contains("Resolve") == true, (window[kCGWindowLayer] as? Int ?? 0) >= 1000,
                   let rect = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: rect) else { return false }
-            return frame == bounds
+            // Resolve keeps the size of its feed window when the display gets another one, so on one Mac it may be smaller.
+            return frame == bounds || onlyOnDisplay && bounds.contains(frame) && frame.width >= 300 && frame.height >= 300
         }
         // On a MacBook an Offscreen Wallpaper Window can sit on the built-in display all the time.
         // On the same Mac only overlays that cover the GradeLink display count.
-        let onlyOnDisplay = lock.withLock { gate.requiresFeed }
         let isOverlay = windows.contains { window in
             guard window[kCGWindowIsOnscreen] as? Bool == true, let name = window[kCGWindowName] as? String,
                   name == "ExposeShieldWindow" || name == "Offscreen Wallpaper Window" else { return false }
             guard onlyOnDisplay else { return true }
             guard let rect = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: rect) else { return false }
             return frame.intersects(bounds)
+        }
+        if let rect = feed?[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: rect) {
+            area = frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
         }
         lock.withLock {
             overlay = isOverlay

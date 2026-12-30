@@ -22,6 +22,11 @@ enum Settings {
         set { defaults.set(newValue, forKey: "staysOnTop") }
     }
 
+    static var snaps: Bool {
+        get { defaults.object(forKey: "snaps") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "snaps") }
+    }
+
     static let rates: [(hz: Int, title: String)] = [(48, "24 fps (48 Hz)"), (50, "25 or 50 fps (50 Hz)"), (60, "30 or 60 fps (60 Hz)")]
     static var rate: Int {
         get { rates.map(\.hz).first { $0 == defaults.integer(forKey: "rate") } ?? 50 }
@@ -41,7 +46,11 @@ enum Settings {
 
     /// Tells the running window. The object says what to do.
     static let changed = Notification.Name("digital.smi.gradelink.settings")
-    static let resetWindow = "resetWindow"
+    static let layoutPrefix = "layout:"
+
+    static let formatPrefix = "format:"
+    /// The window changed its format itself. The object is the new one.
+    static let formatChanged = Notification.Name("digital.smi.gradelink.format")
 
     static func tellWindow(_ what: String? = nil) {
         DistributedNotificationCenter.default().postNotificationName(changed, object: what, userInfo: nil, deliverImmediately: true)

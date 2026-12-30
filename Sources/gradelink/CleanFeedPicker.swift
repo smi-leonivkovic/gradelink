@@ -11,6 +11,8 @@ final class CleanFeedPicker {
         case picked
         /// Worth another try: Resolve lists a new display only after a moment.
         case notYet(String)
+        /// An outdated choice was switched off, the next try picks again.
+        case cleared
     }
 
     /// The setting: no questions, no messages, and Resolve stays where it is. Waits long, since the menu exists only with a project open.
@@ -18,9 +20,14 @@ final class CleanFeedPicker {
         attempt?.cancel()
         attempt = Task { @MainActor in
             guard AXIsProcessTrusted() else { return log("Automatic clean feed: no Accessibility permission") }
+            var clearing = true
             for _ in 0 ..< 300 {
                 if Task.isCancelled { return }
-                if case .picked = Self.tryOnce() { return log("Automatic clean feed: GradeLink is picked in Resolve") }
+                switch Self.tryOnce(clearing: clearing) {
+                case .picked: return log("Automatic clean feed: GradeLink is picked in Resolve")
+                case .cleared: clearing = false
+                case .notYet: break
+                }
                 try? await Task.sleep(for: .seconds(2))
             }
             log("Automatic clean feed: gave up after 10 minutes")
@@ -46,16 +53,18 @@ final class CleanFeedPicker {
                 }
             }
             report("Switching the clean feed in Resolve")
-            var problem = ""
+            var problem = "Resolve didn't react. Try again."
+            var clearing = true
             for _ in 0 ..< 8 {
                 guard !Task.isCancelled else { return }
-                switch Self.tryOnce() {
+                switch Self.tryOnce(clearing: clearing) {
                 case .picked:
                     log("Clean feed button: GradeLink is picked in Resolve")
                     // Resolve shows the feed only while it is in front.
                     Self.bringResolveToFront()
                     return report(nil)
                 case let .notYet(why): problem = why
+                case .cleared: clearing = false
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
@@ -80,7 +89,7 @@ final class CleanFeedPicker {
         }
     }
 
-    private static func tryOnce() -> Outcome {
+    private static func tryOnce(clearing: Bool) -> Outcome {
         guard let app = resolve else { return .notYet("Resolve isn't open.") }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 2)
@@ -92,7 +101,15 @@ final class CleanFeedPicker {
         guard let entry = item(in: children(feedMenu).first, titled: { $0.contains("GradeLink") }) else {
             return .notYet("Resolve doesn't list GradeLink yet. Try again, or restart Resolve.")
         }
-        if let mark = attribute(entry, kAXMenuItemMarkCharAttribute) as? String, !mark.isEmpty { return .picked }
+        if let mark = attribute(entry, kAXMenuItemMarkCharAttribute) as? String, !mark.isEmpty {
+            guard clearing else { return .picked }
+            // Checked, yet no feed that fits: Resolve still uses the size of an earlier display. Off and on again fixes that.
+            let entries = children(feedMenu).first.map(children) ?? []
+            let off = entries.first { ["Off", "None"].contains(attribute($0, kAXTitleAttribute) as? String) } ?? entry
+            log("Clean feed: switching the old choice off first, menu: \(entries.compactMap { attribute($0, kAXTitleAttribute) as? String })")
+            AXUIElementPerformAction(off, kAXPressAction as CFString)
+            return .cleared
+        }
         if attribute(entry, kAXEnabledAttribute) as? Bool == false { return .notYet("GradeLink is greyed out in Resolve. Its main window may be on that display.") }
         let result = AXUIElementPerformAction(entry, kAXPressAction as CFString)
         // Resolve can be too busy switching to answer in time. The next round reads the check mark.

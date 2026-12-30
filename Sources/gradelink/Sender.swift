@@ -92,6 +92,9 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     var link = Link.thunderbolt
     /// What Resolve's clean feed does, and whether a picture of it went out yet. Called on every change.
     @MainActor var onStatus: ((FeedStatus, Bool) -> Void)?
+    /// The part of the display with Resolve's picture.
+    @MainActor var onFeedArea: ((CGRect) -> Void)?
+    @MainActor private var lastArea: CGRect?
     /// Someone pressed Stop Sharing in macOS's own menu.
     @MainActor var onUserStop: (() -> Void)?
     @MainActor private var lastStatus: (FeedStatus, Bool)?
@@ -126,6 +129,11 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         stream = nil
         Task { try? await old?.stopCapture() }
         display = nil
+    }
+
+    /// The receiver cuts out another part now, also of a picture that stands still.
+    func sendAgain() {
+        if let last = lock.withLock({ connected ? lastFrame : nil }) { _ = mailbox.put(last) } else if let black = blackFrame() { _ = mailbox.put(black) }
     }
 
     var isConnected: Bool { lock.withLock { connected } }
@@ -262,6 +270,11 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     /// A new capture always begins with a full frame. None for 5 s means macOS got stuck: one new try, then say so.
     @MainActor
     private func watchCapture() {
+        if let area = feed.area, area != lastArea {
+            lastArea = area
+            log("Resolve's feed: \(Int(area.width)) x \(Int(area.height)) at \(Int(area.minX)), \(Int(area.minY))")
+            onFeedArea?(area)
+        }
         let (since, sent) = lock.withLock { (silentSince, pictureSent) }
         let isSilent = since.map { CACurrentMediaTime() - $0 > 5 } ?? false
         if since == nil { silentRestarts = 0 }
@@ -379,7 +392,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
                 if isStopped { return }
                 do {
                     // Sleep or a display change can take the virtual display away.
-                    if CGDisplayIsOnline(displayID) == 0 {
+                    if !isOnline(displayID) {
                         log("The GradeLink display is gone, making a new one")
                         try await createDisplay()
                     }

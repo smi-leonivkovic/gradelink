@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menu: SenderMenu?
     private var menuSwitch: MenuSwitch?
     private var localSender: Sender?
+    private var localFormat: StreamFormat?
     private var launchedAtLogin = false
     private var parentWatch: DispatchSourceProcess?
 
@@ -123,6 +124,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         parentWatch = source
     }
 
+    /// Resolve gets one square display for both formats: a 1080 x 1920 and a 1920 x 1080 timeline both fit it pixel for pixel,
+    /// and the window shows only its own part. Resolve doesn't resize its feed when a display changes, so it must not change.
+    private static let localSide = 1920
+
+    private func startLocal(_ format: StreamFormat) async throws {
+        receiver?.crop(to: format, of: CGRect(x: 0, y: 0, width: Self.localSide, height: Self.localSide))
+        let sender = Sender(host: Link.loopbackHost, mode: options.mode, refreshRate: options.hz, width: Self.localSide, height: Self.localSide, windowed: true)
+        sender.link = .loopback
+        sender.feed.setRequiresFeed(true)
+        sender.onStatus = { [weak self] in self?.receiver?.setStatus($0, hasPicture: $1) }
+        sender.onUserStop = { NSApp.terminate(nil) }
+        sender.onFeedArea = { [weak self] in
+            self?.receiver?.crop(of: $0)
+            self?.localSender?.sendAgain()
+        }
+        localFormat = format
+        // Set before starting, so quitting halfway cleans up as well.
+        localSender = sender
+        try await sender.start()
+    }
+
+    private func switchLocal(to format: StreamFormat) {
+        guard format != localFormat, format.isWindowed else { return }
+        log("Switching to \(format.rawValue)")
+        localFormat = format
+        receiver?.crop(to: format)
+        localSender?.sendAgain()
+        DistributedNotificationCenter.default().postNotificationName(Settings.formatChanged, object: format.rawValue, userInfo: nil, deliverImmediately: true)
+    }
+
     private func run() async throws {
         log("GradeLink \(appVersion), \(options.command), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
         followParent()
@@ -140,18 +171,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if options.command == "local" {
             guard InstanceLock.acquire("local") else { throw LinkError("A GradeLink window is already open on this Mac.") }
             // Both ends in this process, over loopback. Always a window: full screen would cover Resolve itself.
-            let format = options.format ?? .vertical
-            let size = format.size()
             receiver = try Receiver(link: .loopback)
-            receiver?.offerPicker()
+            receiver?.offerPicker { [weak self] in self?.switchLocal(to: $0) }
             receiver?.start()
-            let sender = Sender(host: Link.loopbackHost, mode: options.mode, refreshRate: options.hz, width: size.width, height: size.height, windowed: true)
-            sender.link = .loopback
-            sender.feed.setRequiresFeed(true)
-            sender.onStatus = { [weak receiver] in receiver?.setStatus($0, hasPicture: $1) }
-            sender.onUserStop = { NSApp.terminate(nil) }
-            try await sender.start()
-            localSender = sender
+            try await startLocal(options.format ?? .vertical)
             log("In Resolve: Workspace > Video Clean Feed > GradeLink")
             return
         }

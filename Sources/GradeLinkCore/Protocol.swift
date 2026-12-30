@@ -33,6 +33,9 @@ public enum StreamFormat: String, CaseIterable, Sendable {
     /// A 16:9 window next to other apps.
     case wide
 
+    /// The window format for a window of this shape. Wider than tall means 16:9.
+    public static func fitting(width: Double, height: Double) -> StreamFormat { width > height ? .wide : .vertical }
+
     public var isWindowed: Bool { self == .vertical || self == .wide }
 
     public func size(belowNotch: Bool = false) -> (width: Int, height: Int) {

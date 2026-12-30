@@ -14,7 +14,13 @@ final class OutputWindow: NSObject {
     let chrome = WindowChrome()
     private var title = "GradeLink"
     private var originalMode: CGDisplayMode?
-    private var defaultFrame: NSRect?
+    private var aspect = NSSize.zero
+    /// The last frame set from here. Any other one came from outside, for example from Rectangle.
+    private var ownFrame = NSRect.zero
+    /// Where the window stays when a resize changes the format.
+    private var resizedFrame: NSRect?
+    /// Asks for another format, on one Mac only.
+    var onFormat: ((StreamFormat) -> Void)?
     private var displayID: CGDirectDisplayID?
     var statsVisible = false { didSet { overlay.isHidden = !statsVisible } }
     var isVisible: Bool { window.isVisible }
@@ -60,14 +66,18 @@ final class OutputWindow: NSObject {
         view.addSubview(chrome)
         chrome.layer?.zPosition = 20
         chrome.onHover = { [weak self] in self?.showWindowButtons($0) }
+        closer.onDrop = { [weak self] in self?.snap() }
+        closer.onResize = { [weak self] in self?.reshaped(byHand: $0) }
         let menu = NSMenu()
-        menu.addItem(withTitle: "Show Stats", action: #selector(toggleStats), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Close GradeLink", action: #selector(NSApplication.terminate), keyEquivalent: "")
+        for entry in WindowLayout.menuItems(target: self, action: #selector(chooseLayout)) { menu.addItem(entry) }
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem("Show Stats", #selector(toggleStats), symbol: "gauge.with.dots.needle.50percent", target: self))
+        menu.addItem(NSMenuItem("Close Window", #selector(NSApplication.terminate), symbol: "xmark", target: nil))
         chrome.menu = menu
     }
 
-    func show(width: Int, height: Int, mode: ColorMode, referencePreset: Bool, windowed: Bool = false) async {
-        if windowed { return showWindowed(width: width, height: height, mode: mode) }
+    func show(width: Int, height: Int, mode: ColorMode, referencePreset: Bool, windowed: Bool = false, shape: (width: Int, height: Int)? = nil) async {
+        if windowed { return showWindowed(width: width, height: height, shape: shape ?? (width, height), mode: mode) }
         let wasWindowed = isWindowed
         if wasWindowed { leaveWindow() }
         let screen = NSScreen.forWindow
@@ -143,13 +153,53 @@ final class OutputWindow: NSObject {
     }
 
     /// The menu bar item changed something.
-    func applySettings(reset: Bool) {
-        guard isWindowed else { return }
-        window.level = Settings.staysOnTop ? .floating : .normal
-        guard reset, let defaultFrame else { return }
-        window.setFrame(defaultFrame, display: true, animate: true)
-        window.saveFrame(usingName: closer.frameName)
+    func applySettings() {
+        if isWindowed { window.level = Settings.staysOnTop ? .floating : .normal }
+    }
+
+    func apply(_ layout: WindowLayout) {
+        guard isWindowed, let area = area else { return }
+        glide(to: layout.frame(aspect: aspect, in: area))
         window.orderFrontRegardless()
+    }
+
+    @objc private func chooseLayout(_ item: NSMenuItem) {
+        if let layout = (item.representedObject as? String).flatMap(WindowLayout.init(rawValue:)) { apply(layout) }
+    }
+
+    /// The screen the window is on, without menu bar and Dock.
+    private var area: NSRect? {
+        let screen = window.screen.flatMap { CGDisplayVendorNumber($0.displayID) == 0x474C ? nil : $0 } ?? NSScreen.forWindow
+        return screen?.visibleFrame
+    }
+
+    private func snap() {
+        guard isWindowed, Settings.snaps, !NSEvent.modifierFlags.contains(.option), let area else { return }
+        let target = WindowLayout.snapped(window.frame, in: area)
+        if target != window.frame { glide(to: target) }
+    }
+
+    /// By hand the window ends up as large as the picture. A window manager's frame stays as it is, with black around the picture.
+    private func reshaped(byHand: Bool) {
+        guard isWindowed, byHand || window.frame != ownFrame else { return }
+        let current = StreamFormat.fitting(width: aspect.width, height: aspect.height)
+        let wanted = onFormat == nil ? current : .fitting(width: window.frame.width, height: window.frame.height)
+        let size = wanted.size()
+        let frame = byHand ? WindowLayout.trimmed(window.frame, to: CGSize(width: size.width, height: size.height)) : window.frame
+        if byHand, frame != window.frame { glide(to: frame) }
+        ownFrame = frame
+        guard wanted != current else { return }
+        resizedFrame = frame
+        onFormat?(wanted)
+    }
+
+    private func glide(to frame: NSRect) {
+        ownFrame = frame
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.22
+            $0.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().setFrame(frame, display: true)
+        }
     }
 
     @objc private func toggleStats(_ item: NSMenuItem) {
@@ -166,14 +216,16 @@ final class OutputWindow: NSObject {
     }
 
     /// A window next to other apps: the MacBook keeps its resolution and preset, the picture is scaled to the window.
-    private func showWindowed(width: Int, height: Int, mode: ColorMode) {
+    /// `shape`: the format, which gives the window its form and its remembered place. The picture can have fewer pixels.
+    private func showWindowed(width: Int, height: Int, shape: (width: Int, height: Int), mode: ColorMode) {
         restorePreset()
         if let id = displayID, let originalMode { CGDisplaySetDisplayMode(id, originalMode, nil) }
         originalMode = nil
         let screen = NSScreen.forWindow
         guard let screen else { return }
-        let aspect = NSSize(width: width, height: height)
-        let reshape = !isWindowed || !window.isVisible || window.contentAspectRatio != aspect
+        let new = NSSize(width: shape.width, height: shape.height)
+        let reshape = !isWindowed || !window.isVisible || aspect != new
+        aspect = new
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if reshape {
@@ -188,20 +240,28 @@ final class OutputWindow: NSObject {
             window.level = Settings.staysOnTop ? .floating : .normal
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.delegate = closer
-            window.contentAspectRatio = aspect
-            window.contentMinSize = NSSize(width: aspect.width / aspect.height * 200, height: 200)
+            // Any shape while resizing. `reshaped` then picks the format that fits.
+            window.contentMinSize = NSSize(width: 160, height: 160)
+            // Before the first new frame, or that would be saved for the old format.
+            closer.frameName = ""
             // Three quarters of the screen height or half its width, at the right edge.
             let visible = screen.visibleFrame
             let factor = min(visible.height * 0.75 / aspect.height, visible.width * 0.5 / aspect.width)
             let size = NSSize(width: (aspect.width * factor).rounded(), height: (aspect.height * factor).rounded())
             let content = NSRect(x: visible.maxX - size.width - 24, y: visible.midY - size.height / 2, width: size.width, height: size.height)
             window.setFrame(window.frameRect(forContentRect: content), display: true)
-            defaultFrame = window.frame
             // Back where it was last time, one place per format.
-            closer.frameName = ""
-            let name = "GradeLink picture \(width)x\(height)"
-            window.setFrameUsingName(name)
+            let name = "GradeLink picture \(shape.width)x\(shape.height)"
+            if let resizedFrame { window.setFrame(resizedFrame, display: true) } else {
+                let first = window.frame
+                window.setFrameUsingName(name)
+                // A tall place for a wide picture helps nobody.
+                if StreamFormat.fitting(width: window.frame.width, height: window.frame.height) != .fitting(width: new.width, height: new.height) { window.setFrame(first, display: true) }
+            }
+            resizedFrame = nil
+            ownFrame = window.frame
             closer.frameName = name
+            window.saveFrame(usingName: name)
         }
         layer.contentsScale = screen.backingScaleFactor
         layer.drawableSize = CGSize(width: width, height: height)
@@ -234,7 +294,7 @@ final class OutputWindow: NSObject {
         chrome.isHidden = true
         layer.contentsGravity = .resize
         window.level = .screenSaver
-        window.contentAspectRatio = .zero
+        aspect = .zero
         window.contentMinSize = .zero
         layer.autoresizingMask = []
         layer.magnificationFilter = .nearest
@@ -265,6 +325,9 @@ final class Receiver: @unchecked Sendable {
     private var latencyCount = 0
     private var gaps = 0
     private var format: (width: Int, height: Int, mode: ColorMode, reference: Bool, windowed: Bool)?
+    private var cropFormat: StreamFormat?
+    private var cropFeed = CGRect.zero
+    private var shownFormat: StreamFormat?
     private var statsTimer: Timer?
     private var statusItem: NSStatusItem?
     private let statusLine = NSMenuItem(title: "Waiting for the Studio on the Thunderbolt cable", action: nil, keyEquivalent: "")
@@ -302,16 +365,30 @@ final class Receiver: @unchecked Sendable {
 
     /// The window gets a button that picks GradeLink as clean feed in Resolve.
     @MainActor
-    func offerPicker() {
+    func offerPicker(onFormat: @escaping (StreamFormat) -> Void) {
+        output.onFormat = onFormat
         DistributedNotificationCenter.default().addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] note in
-            let reset = note.object as? String == Settings.resetWindow
+            let what = note.object as? String ?? ""
+            let layout = what.hasPrefix(Settings.layoutPrefix) ? WindowLayout(rawValue: String(what.dropFirst(Settings.layoutPrefix.count))) : nil
             MainActor.assumeIsolated {
-                self?.output.applySettings(reset: reset)
+                self?.output.applySettings()
+                if let layout { self?.output.apply(layout) }
+                if what.hasPrefix(Settings.formatPrefix), let format = StreamFormat(rawValue: String(what.dropFirst(Settings.formatPrefix.count))) {
+                    self?.output.onFormat?(format)
+                }
                 if !Settings.picksFeed { self?.picker.cancel() }
             }
         }
         output.chrome.onPick = { [output, picker] in picker.pick { output.chrome.setNote($0) } }
         output.chrome.onResume = { CleanFeedPicker.bringResolveToFront() }
+    }
+
+    /// Shows only the middle of the picture, in this format.
+    func crop(to format: StreamFormat? = nil, of feed: CGRect? = nil) {
+        lock.withLock {
+            cropFormat = format ?? cropFormat
+            cropFeed = feed ?? cropFeed
+        }
     }
 
     /// For the menu: what to enter on the other Mac.
@@ -420,8 +497,8 @@ final class Receiver: @unchecked Sendable {
                     try connection.read(into: UnsafeMutableRawBufferPointer(start: buffer.contents(), count: size))
                     if lastSeq != 0, header.seq != lastSeq + 1 { lock.withLock { gaps += 1 } }
                     lastSeq = header.seq
-                    prepareOutput(header)
-                    present(buffer, header, connection)
+                    let size = prepareOutput(header)
+                    present(buffer, header, size, connection)
                 } catch {
                     inFlight.signal()
                     throw error
@@ -441,18 +518,23 @@ final class Receiver: @unchecked Sendable {
         return buffer
     }
 
-    private func prepareOutput(_ header: Header) {
-        let new = (width: Int(header.width), height: Int(header.height), mode: header.mode, reference: header.referencePreset && !header.windowed,
+    /// Returns the part that is shown, from the top left.
+    private func prepareOutput(_ header: Header) -> CGRect {
+        let whole = CGRect(x: 0, y: 0, width: Int(header.width), height: Int(header.height))
+        let (cropped, crop) = lock.withLock { (cropFormat, cropFormat?.crop(of: cropFeed.intersection(whole))) }
+        let shown = crop ?? whole
+        let new = (width: Int(shown.width), height: Int(shown.height), mode: header.mode, reference: header.referencePreset && !header.windowed,
                    windowed: header.windowed)
-        if let format = lock.withLock({ format }), format == new { return }
+        if let format = lock.withLock({ format }), format == new, cropped == shownFormat { return shown }
         let ready = DispatchSemaphore(value: 0)
         Task { @MainActor in
-            await output.show(width: new.width, height: new.height, mode: new.mode, referencePreset: new.reference, windowed: new.windowed)
+            await output.show(width: new.width, height: new.height, mode: new.mode, referencePreset: new.reference, windowed: new.windowed, shape: cropped?.size())
             ready.signal()
         }
         ready.wait()
         if lock.withLock({ format == nil }) { log(link.interface == Link.loopback.interface ? "Showing the picture" : "Showing the Studio's picture") }
-        lock.withLock { format = new }
+        lock.withLock { format = new; shownFormat = cropped }
+        return shown
     }
 
     private func finish(_ buffer: MTLBuffer) {
@@ -460,9 +542,10 @@ final class Receiver: @unchecked Sendable {
         inFlight.signal()
     }
 
-    private func present(_ buffer: MTLBuffer, _ header: Header, _ connection: Connection) {
+    private func present(_ buffer: MTLBuffer, _ header: Header, _ shown: CGRect, _ connection: Connection) {
         autoreleasepool {
-            let width = Int(header.width), height = Int(header.height), bytesPerRow = Int(header.bytesPerRow)
+            let width = Int(shown.width), height = Int(shown.height), bytesPerRow = Int(header.bytesPerRow)
+            let offset = Int(shown.minY) * bytesPerRow + Int(shown.minX) * (header.mode == .sdr ? 8 : 4)
             guard let drawable = layer.nextDrawable(), drawable.texture.width == width, drawable.texture.height == height,
                   let commands = queue.makeCommandBuffer(), let blit = commands.makeBlitCommandEncoder() else {
                 lock.withLock { gaps += 1 }
@@ -470,7 +553,7 @@ final class Receiver: @unchecked Sendable {
                 return
             }
             let size = MTLSize(width: width, height: height, depth: 1)
-            blit.copy(from: buffer, sourceOffset: 0, sourceBytesPerRow: bytesPerRow, sourceBytesPerImage: bytesPerRow * height, sourceSize: size,
+            blit.copy(from: buffer, sourceOffset: offset, sourceBytesPerRow: bytesPerRow, sourceBytesPerImage: bytesPerRow * height, sourceSize: size,
                       to: drawable.texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
             var copy: MTLBuffer?
             if header.wantsReadback, let target = device.makeBuffer(length: bytesPerRow * height, options: .storageModeShared) {
@@ -518,6 +601,8 @@ final class Receiver: @unchecked Sendable {
         if sleepAssertion != 0 { IOPMAssertionRelease(sleepAssertion) }
         sleepAssertion = 0
         guard lock.withLock({ defer { format = nil }; return format != nil }) else { return }
+        // On one Mac the other end lives in this process and connects again by itself.
+        guard link.interface != Link.loopback.interface else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             if lock.withLock({ format == nil }) { NSApp.terminate(nil) }
@@ -534,8 +619,55 @@ final class WindowCloser: NSObject, NSWindowDelegate {
         NSApp.terminate(nil)
     }
 
-    func windowDidMove(_ note: Notification) { save(note) }
-    func windowDidEndLiveResize(_ note: Notification) { save(note) }
+    /// The mouse button went up after a drag. AppKit has no event for that.
+    var onDrop: (() -> Void)?
+    private var dragTimer: Timer?
+
+    func windowDidMove(_ note: Notification) {
+        save(note)
+        // Moves without a pressed button are ours. Resizing at the left or bottom edge moves the window too.
+        guard dragTimer == nil, NSEvent.pressedMouseButtons & 1 != 0, (note.object as? NSWindow)?.inLiveResize == false else { return }
+        let timer = Timer(timeInterval: 0.02, repeats: true) { [weak self] timer in
+            guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
+            timer.invalidate()
+            MainActor.assumeIsolated {
+                self?.dragTimer = nil
+                self?.dropped(note.object as? NSWindow)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        dragTimer = timer
+    }
+
+    /// Rectangle places the window at the same moment. Then it has the last word.
+    private func dropped(_ window: NSWindow?) {
+        let frame = window?.frame
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            if window?.frame == frame { self?.onDrop?() }
+        }
+    }
+
+    /// true: by hand, on letting go. false: anything else, once it is quiet.
+    var onResize: ((Bool) -> Void)?
+    private var quiet: DispatchWorkItem?
+
+    func windowDidEndLiveResize(_ note: Notification) {
+        quiet?.cancel()
+        onResize?(true)
+        save(note)
+    }
+
+    func windowDidResize(_ note: Notification) {
+        guard (note.object as? NSWindow)?.inLiveResize == false else { return }
+        save(note)
+        quiet?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            // Dragging a window out of a Rectangle tile resizes it too. Wait for the end of the drag.
+            if NSEvent.pressedMouseButtons & 1 != 0 { self?.windowDidResize(note) } else { self?.onResize?(false) }
+        }
+        quiet = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
 
     private func save(_ note: Notification) {
         guard !frameName.isEmpty else { return }

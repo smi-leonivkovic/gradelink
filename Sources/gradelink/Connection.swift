@@ -112,11 +112,18 @@ final class Connection: @unchecked Sendable {
     }
 
     private func writeAll(_ buffer: UnsafeRawBufferPointer) throws {
-        var done = 0
+        var done = 0, full = 0
         while done < buffer.count {
             let n = write(fd, buffer.baseAddress! + done, buffer.count - done)
             if n < 0, errno == EINTR { continue }
+            // The loopback interface can run out of buffers for a moment. Not an error unless it lasts 2 s.
+            if n < 0, errno == ENOBUFS, full < 2000 {
+                full += 1
+                usleep(1000)
+                continue
+            }
             guard n > 0 else { throw LinkError("send", errno: errno) }
+            full = 0
             done += n
         }
     }

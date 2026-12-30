@@ -149,6 +149,46 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(gate.passes(feedVisible: true, resolveActive: true, now: 3601.3))
     }
 
+    func testWindowLayoutsStayOnScreenAndKeepTheirShape() {
+        for screen in [CGRect(x: 0, y: 0, width: 1800, height: 1130), CGRect(x: -904, y: 1169, width: 3440, height: 1410)] {
+            for aspect in [CGSize(width: 1080, height: 1920), CGSize(width: 1920, height: 1080)] {
+                for layout in WindowLayout.allCases {
+                    let frame = layout.frame(aspect: aspect, in: screen)
+                    XCTAssertTrue(screen.contains(frame), "\(layout)")
+                    XCTAssertEqual(frame.width / frame.height, aspect.width / aspect.height, accuracy: 0.01)
+                    XCTAssertEqual(WindowLayout.snapped(frame, in: screen), frame, "\(layout)")
+                }
+            }
+        }
+    }
+
+    func testWindowSnapsToNearEdgesOnly() {
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        func origin(_ x: CGFloat, _ y: CGFloat) -> CGPoint { WindowLayout.snapped(CGRect(x: x, y: y, width: 200, height: 300), in: screen).origin }
+        XCTAssertEqual(origin(400, 250), CGPoint(x: 400, y: 250)) // free
+        XCTAssertEqual(origin(40, 250), CGPoint(x: 12, y: 250)) // left edge
+        XCTAssertEqual(origin(770, 460), CGPoint(x: 788, y: 488)) // top right corner
+        XCTAssertEqual(origin(-80, -50), CGPoint(x: 12, y: 12)) // hanging over comes back
+    }
+
+    func testCropFollowsTheFeed() {
+        let square = CGRect(x: 0, y: 0, width: 1920, height: 1920)
+        XCTAssertEqual(StreamFormat.vertical.crop(of: square), CGRect(x: 420, y: 0, width: 1080, height: 1920))
+        XCTAssertEqual(StreamFormat.wide.crop(of: square), CGRect(x: 0, y: 420, width: 1920, height: 1080))
+        // Resolve kept a feed window from an earlier, tall display.
+        let old = CGRect(x: 840, y: 0, width: 1080, height: 1920)
+        XCTAssertEqual(StreamFormat.vertical.crop(of: old), old)
+        XCTAssertEqual(StreamFormat.wide.crop(of: old), CGRect(x: 840, y: 656, width: 1080, height: 607))
+    }
+
+    func testResizingPicksTheFormat() {
+        XCTAssertEqual(StreamFormat.fitting(width: 1720, height: 1410), .wide) // half an ultrawide in Rectangle
+        XCTAssertEqual(StreamFormat.fitting(width: 900, height: 1130), .vertical) // half a MacBook
+        let frame = CGRect(x: 100, y: 100, width: 800, height: 600)
+        XCTAssertEqual(WindowLayout.trimmed(frame, to: CGSize(width: 1920, height: 1080)), CGRect(x: 100, y: 250, width: 800, height: 450))
+        XCTAssertEqual(WindowLayout.trimmed(frame, to: CGSize(width: 1080, height: 1920)).height, 600)
+    }
+
     func testFeedStatusSaysWhatToDo() {
         XCTAssertEqual(FeedStatus(resolveRunning: false, feedVisible: nil, activeFor: nil), .resolveClosed)
         XCTAssertEqual(FeedStatus(resolveRunning: true, feedVisible: nil, activeFor: 10), .notPicked)

@@ -31,6 +31,13 @@ The window plays live while Resolve is in front. Resolve hides its clean feed as
 
 The window is only the picture. Its close button appears when you point at it, a right-click shows stats.
 
+In the menu bar:
+
+- **Start and Stop with Resolve** opens the window when Resolve starts and closes it when Resolve quits. It also switches on **Open at Login**, because GradeLink has to be running to notice.
+- **Pick Clean Feed Automatically** presses the button for you, once per start of Resolve. Needs Accessibility.
+- **Timeline Frame Rate** matches the display to your timeline. **Color** switches between SDR and HDR (PQ). Both restart the window.
+- **Window** keeps it on top of other apps or not, and puts it back to its first place.
+
 The window remembers its place and size per format. The picture is scaled to the window, so use it for framing and reference, not for 1:1 pixels.
 
 ## Two Macs

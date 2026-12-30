@@ -14,6 +14,7 @@ final class OutputWindow: NSObject {
     let chrome = WindowChrome()
     private var title = "GradeLink"
     private var originalMode: CGDisplayMode?
+    private var defaultFrame: NSRect?
     private var displayID: CGDirectDisplayID?
     var statsVisible = false { didSet { overlay.isHidden = !statsVisible } }
     var isVisible: Bool { window.isVisible }
@@ -141,6 +142,16 @@ final class OutputWindow: NSObject {
         chrome.setStatus(status, hasPicture: hasPicture)
     }
 
+    /// The menu bar item changed something.
+    func applySettings(reset: Bool) {
+        guard isWindowed else { return }
+        window.level = Settings.staysOnTop ? .floating : .normal
+        guard reset, let defaultFrame else { return }
+        window.setFrame(defaultFrame, display: true, animate: true)
+        window.saveFrame(usingName: closer.frameName)
+        window.orderFrontRegardless()
+    }
+
     @objc private func toggleStats(_ item: NSMenuItem) {
         statsVisible.toggle()
         item.state = statsVisible ? .on : .off
@@ -174,7 +185,7 @@ final class OutputWindow: NSObject {
             window.takesKeyboard = false
             chrome.isHidden = false
             window.title = title
-            window.level = .floating
+            window.level = Settings.staysOnTop ? .floating : .normal
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.delegate = closer
             window.contentAspectRatio = aspect
@@ -185,6 +196,7 @@ final class OutputWindow: NSObject {
             let size = NSSize(width: (aspect.width * factor).rounded(), height: (aspect.height * factor).rounded())
             let content = NSRect(x: visible.maxX - size.width - 24, y: visible.midY - size.height / 2, width: size.width, height: size.height)
             window.setFrame(window.frameRect(forContentRect: content), display: true)
+            defaultFrame = window.frame
             // Back where it was last time, one place per format.
             closer.frameName = ""
             let name = "GradeLink picture \(width)x\(height)"
@@ -257,6 +269,8 @@ final class Receiver: @unchecked Sendable {
     private var statusItem: NSStatusItem?
     private let statusLine = NSMenuItem(title: "Waiting for the Studio on the Thunderbolt cable", action: nil, keyEquivalent: "")
     private var sleepAssertion: IOPMAssertionID = 0
+    @MainActor private let picker = CleanFeedPicker()
+    @MainActor private var autoPicked = false
     private let link: Link
 
     @MainActor
@@ -275,13 +289,28 @@ final class Receiver: @unchecked Sendable {
     @MainActor
     func setStatus(_ status: FeedStatus, hasPicture: Bool) {
         output.setStatus(status, hasPicture: hasPicture)
+        switch status {
+        case .resolveClosed: autoPicked = false
+        case .live: autoPicked = true
+        // Once per start of Resolve: whoever switches the feed off there wants it off.
+        case .notPicked where Settings.picksFeed && !autoPicked:
+            autoPicked = true
+            picker.pickQuietly()
+        default: break
+        }
     }
 
     /// The window gets a button that picks GradeLink as clean feed in Resolve.
     @MainActor
     func offerPicker() {
-        let picker = CleanFeedPicker()
-        output.chrome.onPick = { [output] in picker.pick { output.chrome.setNote($0) } }
+        DistributedNotificationCenter.default().addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] note in
+            let reset = note.object as? String == Settings.resetWindow
+            MainActor.assumeIsolated {
+                self?.output.applySettings(reset: reset)
+                if !Settings.picksFeed { self?.picker.cancel() }
+            }
+        }
+        output.chrome.onPick = { [output, picker] in picker.pick { output.chrome.setNote($0) } }
         output.chrome.onResume = { CleanFeedPicker.bringResolveToFront() }
     }
 
@@ -304,7 +333,7 @@ final class Receiver: @unchecked Sendable {
         // Started by the menu bar switch, which has its own icon.
         if ProcessInfo.processInfo.environment["GRADELINK_NO_STATUS_ITEM"] == nil {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "GradeLink")
+            item.button?.image = MenuBarIcon.on
             item.menu = menu
             statusItem = item
         }

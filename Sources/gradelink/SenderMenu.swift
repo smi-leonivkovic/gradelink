@@ -161,8 +161,7 @@ final class SenderMenu: NSObject {
         let now = CACurrentMediaTime(), elapsed = max(now - lastUpdate, 0.001)
         lastUpdate = now
         let connected = sender?.isConnected ?? false
-        item.button?.image = NSImage(systemSymbolName: connected ? "display.2" : "display", accessibilityDescription: "GradeLink")
-        item.button?.appearsDisabled = !connected
+        item.button?.image = connected ? MenuBarIcon.on : MenuBarIcon.off
         toggleItem.title = sender == nil ? "Use MacBook as grading monitor" : "Stop"
         toggleItem.isEnabled = !starting && (sender != nil || present)
         for entry in formatItems { entry.state = entry.representedObject as? String == format.rawValue ? .on : .off }

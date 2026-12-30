@@ -100,6 +100,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Opened again in the Finder while it waits in the menu bar.
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        menuSwitch?.openedByHand()
+        return false
+    }
+
     func applicationWillTerminate(_: Notification) {
         log("Quitting")
         // The capture first: a display that goes away under a running capture can stay behind in macOS.
@@ -128,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             menuSwitch = MenuSwitch()
             // Opened by hand means: show the picture. Opened at login it waits switched off.
-            if !launchedAtLogin { menuSwitch?.openedByHand() }
+            if launchedAtLogin { menuSwitch?.openedAtLogin() } else { menuSwitch?.openedByHand() }
             return
         }
         if options.command == "local" {

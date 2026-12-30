@@ -34,7 +34,7 @@ final class MenuSwitch: NSObject {
         var arguments: [String] {
             switch self {
             case .remote: ["receive"]
-            case let .local(format): ["local", "--format", format.rawValue]
+            case let .local(format): ["local", "--format", format.rawValue, "--hz", "\(Settings.rate)", "--mode", Settings.isHDR ? "hdr" : "sdr"]
             }
         }
     }
@@ -44,6 +44,11 @@ final class MenuSwitch: NSObject {
     private let addressItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
     private var choiceItems: [NSMenuItem] = []
+    private let followItem = NSMenuItem(title: "Start and Stop with Resolve", action: #selector(toggleFollow), keyEquivalent: "")
+    private let pickItem = NSMenuItem(title: "Pick Clean Feed Automatically", action: #selector(togglePick), keyEquivalent: "")
+    private let topItem = NSMenuItem(title: "Keep on Top", action: #selector(toggleTop), keyEquivalent: "")
+    private let rateItems = Settings.rates.map { NSMenuItem(title: $0.title, action: #selector(chooseRate), keyEquivalent: "") }
+    private let colorItems = ["SDR (Rec.709)", "HDR (PQ, P3-D65)"].map { NSMenuItem(title: $0, action: #selector(chooseColor), keyEquivalent: "") }
     private let isLaptop = NSScreen.builtIn != nil
     private var child: Process?
     private var running: Choice?
@@ -75,16 +80,128 @@ final class MenuSwitch: NSObject {
             add("Send to a MacBook…", #selector(sendToMacBook))
         }
         menu.addItem(.separator())
+        add(heading: "Settings for this Mac's window")
+        followItem.toolTip = "Opens the window when Resolve starts and closes it when Resolve quits. Needs Open at Login."
+        pickItem.toolTip = "Chooses Workspace > Video Clean Feed > GradeLink whenever Resolve starts. Needs Accessibility."
+        for entry in [followItem, pickItem] {
+            entry.target = self
+            menu.addItem(entry)
+        }
+        for (entry, rate) in zip(rateItems, Settings.rates) { entry.tag = rate.hz }
+        for (tag, entry) in colorItems.enumerated() { entry.tag = tag }
+        let resetItem = NSMenuItem(title: "Reset Position and Size", action: #selector(resetWindow), keyEquivalent: "")
+        add("Timeline Frame Rate", submenu: rateItems)
+        add("Color", submenu: colorItems)
+        add("Window", submenu: [topItem, resetItem])
+        menu.addItem(.separator())
         loginItem.target = self
         menu.addItem(loginItem)
+        add("Help", #selector(showHelp))
         add("Show Log", #selector(showLog))
+        let about = NSMenuItem(title: "Version \(appVersion)", action: nil, keyEquivalent: "")
+        about.isEnabled = false
+        menu.addItem(about)
         menu.addItem(NSMenuItem(title: "Quit GradeLink", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
         item.menu = menu
         let center = DistributedNotificationCenter.default()
         center.addObserver(self, selector: #selector(remoteOn), name: Self.onNotification, object: nil)
         center.addObserver(self, selector: #selector(switchOff), name: Self.offNotification, object: nil)
         registerHotKey()
+        watchResolve()
         update()
+    }
+
+    private func add(_ title: String, submenu entries: [NSMenuItem]) {
+        let submenu = NSMenu()
+        for entry in entries {
+            entry.target = self
+            submenu.addItem(entry)
+        }
+        let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        parent.submenu = submenu
+        menu.addItem(parent)
+    }
+
+    private func watchResolve() {
+        let center = NSWorkspace.shared.notificationCenter
+        for (name, started) in [(NSWorkspace.didLaunchApplicationNotification, true), (NSWorkspace.didTerminateApplicationNotification, false)] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, CleanFeedPicker.isResolve(app) else { return }
+                MainActor.assumeIsolated { self?.resolve(started: started) }
+            }
+        }
+    }
+
+    /// Never touches the other Mac's picture.
+    private func resolve(started: Bool) {
+        guard Settings.followsResolve else { return }
+        log(started ? "Resolve started" : "Resolve quit")
+        if started {
+            if child == nil { switchTo(.local(Settings.window)) }
+        } else if case .local = running {
+            switchOff()
+        }
+    }
+
+    /// GradeLink opened at login, maybe after Resolve.
+    func openedAtLogin() {
+        if CleanFeedPicker.resolve != nil { resolve(started: true) }
+    }
+
+    @objc private func toggleFollow() {
+        Settings.followsResolve.toggle()
+        if Settings.followsResolve {
+            // It can only notice Resolve while it runs.
+            if SMAppService.mainApp.status != .enabled { toggleLogin() }
+            if CleanFeedPicker.resolve != nil { resolve(started: true) }
+        }
+        update()
+    }
+
+    @objc private func togglePick() {
+        Settings.picksFeed.toggle()
+        if Settings.picksFeed {
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+        }
+        Settings.tellWindow()
+        update()
+    }
+
+    @objc private func toggleTop() {
+        Settings.staysOnTop.toggle()
+        Settings.tellWindow()
+        update()
+    }
+
+    @objc private func resetWindow() {
+        // Also the places of windows that aren't open.
+        for format in [StreamFormat.vertical, .wide] {
+            let size = format.size()
+            NSWindow.removeFrame(usingName: "GradeLink picture \(size.width)x\(size.height)")
+        }
+        Settings.tellWindow(Settings.resetWindow)
+    }
+
+    @objc private func chooseRate(_ entry: NSMenuItem) {
+        guard entry.tag != Settings.rate else { return }
+        Settings.rate = entry.tag
+        restartWindow()
+    }
+
+    @objc private func chooseColor(_ entry: NSMenuItem) {
+        guard (entry.tag == 1) != Settings.isHDR else { return }
+        Settings.isHDR = entry.tag == 1
+        restartWindow()
+    }
+
+    /// The virtual display can't change while it exists.
+    private func restartWindow() {
+        if case .local = running, let running { switchTo(running) }
+        update()
+    }
+
+    @objc private func showHelp() {
+        if let url = URL(string: "https://github.com/smi-leonivkovic/gradelink#readme") { NSWorkspace.shared.open(url) }
     }
 
     private func add(heading: String) {
@@ -156,6 +273,7 @@ final class MenuSwitch: NSObject {
 
     private func switchTo(_ choice: Choice) {
         last = choice
+        if case let .local(format) = choice { Settings.window = format }
         guard child == nil else {
             next = choice
             terminateChild()
@@ -247,10 +365,14 @@ final class MenuSwitch: NSObject {
             entry.keyEquivalentModifierMask = isLast ? [.control, .option, .command] : []
         }
         addressItem.title = Receiver.thunderboltAddress.map { "This Mac's address: \($0)" } ?? "No Thunderbolt cable connected"
+        followItem.state = Settings.followsResolve ? .on : .off
+        pickItem.state = Settings.picksFeed ? .on : .off
+        topItem.state = Settings.staysOnTop ? .on : .off
+        for entry in rateItems { entry.state = entry.tag == Settings.rate ? .on : .off }
+        for entry in colorItems { entry.state = (entry.tag == 1) == Settings.isHDR ? .on : .off }
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         let on = child != nil
-        item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "GradeLink")
-        item.button?.appearsDisabled = !on
+        item.button?.image = on ? MenuBarIcon.on : MenuBarIcon.off
         item.button?.toolTip = on ? "GradeLink is on (⌃⌥⌘G switches it off)" : "GradeLink is off"
     }
 

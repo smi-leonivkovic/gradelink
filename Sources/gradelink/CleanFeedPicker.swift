@@ -13,6 +13,22 @@ final class CleanFeedPicker {
         case notYet(String)
     }
 
+    /// The setting: no questions, no messages, and Resolve stays where it is. Waits long, since the menu exists only with a project open.
+    func pickQuietly() {
+        attempt?.cancel()
+        attempt = Task { @MainActor in
+            guard AXIsProcessTrusted() else { return log("Automatic clean feed: no Accessibility permission") }
+            for _ in 0 ..< 300 {
+                if Task.isCancelled { return }
+                if case .picked = Self.tryOnce() { return log("Automatic clean feed: GradeLink is picked in Resolve") }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            log("Automatic clean feed: gave up after 10 minutes")
+        }
+    }
+
+    func cancel() { attempt?.cancel() }
+
     /// `report` gets a short line to show, nil once the feed is on GradeLink.
     func pick(report: @escaping @MainActor (String?) -> Void) {
         attempt?.cancel()
@@ -48,11 +64,12 @@ final class CleanFeedPicker {
         }
     }
 
-    private static var resolve: NSRunningApplication? {
-        NSWorkspace.shared.runningApplications.first {
-            $0.activationPolicy == .regular
-                && ($0.bundleIdentifier?.hasPrefix("com.blackmagic-design.DaVinciResolve") == true || $0.localizedName?.contains("DaVinci Resolve") == true)
-        }
+    nonisolated static func isResolve(_ app: NSRunningApplication) -> Bool {
+        app.bundleIdentifier?.hasPrefix("com.blackmagic-design.DaVinciResolve") == true || app.localizedName == "DaVinci Resolve"
+    }
+
+    static var resolve: NSRunningApplication? {
+        NSWorkspace.shared.runningApplications.first { $0.activationPolicy == .regular && isResolve($0) }
     }
 
     /// GradeLink itself is never in front, and macOS may ignore `activate()` from such an app. Opening it again works.

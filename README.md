@@ -31,6 +31,7 @@ For this GradeLink waits in the Studio's menu bar and opens at login.
 In Resolve: Workspace > Video Clean Feed > GradeLink. **Use Mac display color profiles for viewers** must be on, for HDR also **Use 10-bit precision in viewers if available**.
 
 - Resolve hides its clean feed whenever another app is in front. GradeLink holds the last picture until Resolve is back, so playback in the background shows a still.
+- Format, in the Studio's menu: **Full MacBook panel** (3024 x 1964, 1:1 pixels), **Vertical window, 9:16** (1080 x 1920) or **Wide window, 16:9** (1920 x 1080). The window formats open a resizable window that keeps its aspect ratio and floats above other apps, so the MacBook stays usable next to it. They never change the MacBook's resolution or preset, and the picture is scaled to the window. Closing the window ends it. Changing the format restarts the stream, so pick Video Clean Feed > GradeLink in Resolve again.
 - SDR uses the MacBook's own display preset and brightness. **SDR reference brightness** in the Studio's menu switches to HDTV Video (BT.709-BT.1886), fixed at 100 nits. HDR always switches to HDR Video (P3-ST 2084).
 - The picture uses the full 3024 x 1964, so the notch covers part of 3:2 and vertical pictures. `--below-notch yes` starts below it.
 - On the MacBook `S` shows stats.

@@ -22,6 +22,35 @@ public enum ColorMode: UInt32, Sendable {
     public var colorSpaceName: CFString { self == .sdr ? CGColorSpace.displayP3 : CGColorSpace.displayP3_PQ }
 }
 
+/// Size of the virtual display on the Studio, and how the MacBook shows it.
+public enum StreamFormat: String, CaseIterable, Sendable {
+    /// The whole MacBook panel, pixel for pixel.
+    case panel
+    /// A 9:16 window next to other apps, for vertical timelines.
+    case vertical
+    /// A 16:9 window next to other apps.
+    case wide
+
+    public var isWindowed: Bool { self != .panel }
+
+    /// `panelHeight`: 1964 for the full panel, 1890 below the notch.
+    public func size(panelHeight: Int = 1964) -> (width: Int, height: Int) {
+        switch self {
+        case .panel: (3024, panelHeight)
+        case .vertical: (1080, 1920)
+        case .wide: (1920, 1080)
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .panel: "Full MacBook panel (3024 × 1964)"
+        case .vertical: "Vertical window, 9:16 (1080 × 1920)"
+        case .wide: "Wide window, 16:9 (1920 × 1080)"
+        }
+    }
+}
+
 public enum MessageType: UInt32, Sendable {
     case frame = 1 // Studio -> MacBook, payload: pixels
     case presented = 2 // MacBook -> Studio, time: when the frame hit the panel (receiver clock)
@@ -48,6 +77,8 @@ public struct Header: Equatable, Sendable {
     public var wantsReadback = false
     /// Switch the MacBook to the reference mode that fits `mode`.
     public var referencePreset = false
+    /// Show the picture in a resizable window instead of full screen.
+    public var windowed = false
     public var payloadSize: UInt32 = 0
 
     public init(type: MessageType) { self.type = type }
@@ -65,7 +96,7 @@ public struct Header: Equatable, Sendable {
         put(height)
         put(bytesPerRow)
         put(mode.rawValue)
-        put(UInt32((wantsReadback ? 1 : 0) | (referencePreset ? 2 : 0)))
+        put(UInt32((wantsReadback ? 1 : 0) | (referencePreset ? 2 : 0) | (windowed ? 4 : 0)))
         put(payloadSize)
         out.append(contentsOf: [UInt8](repeating: 0, count: Header.size - out.count))
         return out
@@ -86,6 +117,7 @@ public struct Header: Equatable, Sendable {
         bytesPerRow = u32(40)
         wantsReadback = u32(48) & 1 != 0
         referencePreset = u32(48) & 2 != 0
+        windowed = u32(48) & 4 != 0
         payloadSize = u32(52)
         guard Int(payloadSize) <= Header.maxPayload else { return nil }
         if type == .frame || type == .readback {

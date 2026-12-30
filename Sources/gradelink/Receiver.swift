@@ -5,7 +5,7 @@ import IOKit.pwr_mgt
 import Metal
 import QuartzCore
 
-/// Fullscreen output. Frames are copied into the drawable byte for byte, there is no shader in the path.
+/// Fullscreen output, or a resizable window for the window formats. Frames are copied into the drawable byte for byte, there is no shader in the path.
 @MainActor
 final class OutputWindow {
     let layer = CAMetalLayer()
@@ -15,6 +15,8 @@ final class OutputWindow {
     private var displayID: CGDirectDisplayID?
     var statsVisible = false { didSet { overlay.isHidden = !statsVisible } }
     var isVisible: Bool { window.isVisible }
+    private(set) var isWindowed = false
+    private let closer = WindowCloser()
 
     init(device: MTLDevice) {
         layer.device = device
@@ -46,14 +48,17 @@ final class OutputWindow {
         view.layer?.addSublayer(overlay)
     }
 
-    func show(width: Int, height: Int, mode: ColorMode, referencePreset: Bool) async {
+    func show(width: Int, height: Int, mode: ColorMode, referencePreset: Bool, windowed: Bool = false) async {
+        if windowed { return showWindowed(width: width, height: height, mode: mode) }
+        let wasWindowed = isWindowed
+        if wasWindowed { leaveWindow() }
         let screen = NSScreen.screens.first {
             CGDisplayIsBuiltin(($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0) != 0
         } ?? NSScreen.main
         guard let screen, let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return }
         displayID = id
         if referencePreset { usePreset(for: mode, on: id) } else { restorePreset() }
-        if !window.isVisible, let current = CGDisplayCopyDisplayMode(id), current.pixelWidth != width || current.width * 2 != width {
+        if !window.isVisible || wasWindowed, let current = CGDisplayCopyDisplayMode(id), current.pixelWidth != width || current.width * 2 != width {
             // A scaled desktop resolution would resample the picture. macOS puts it back if the app dies.
             let native = displayModes(id).filter { $0.pixelWidth == width && $0.pixelHeight >= height && $0.width * 2 == width }
                 .max { ($0.pixelHeight, $0.refreshRate) < ($1.pixelHeight, $1.refreshRate) }
@@ -116,6 +121,66 @@ final class OutputWindow {
 
     func setOverlay(_ text: String) { overlay.string = text }
 
+    /// A window next to other apps: the MacBook keeps its resolution and preset, the picture is scaled to the window.
+    private func showWindowed(width: Int, height: Int, mode: ColorMode) {
+        restorePreset()
+        if let id = displayID, let originalMode { CGDisplaySetDisplayMode(id, originalMode, nil) }
+        originalMode = nil
+        let screen = NSScreen.screens.first {
+            CGDisplayIsBuiltin(($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0) != 0
+        } ?? NSScreen.main
+        guard let screen else { return }
+        let aspect = NSSize(width: width, height: height)
+        let reshape = !isWindowed || !window.isVisible || window.contentAspectRatio != aspect
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if reshape {
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.title = "GradeLink"
+            window.level = .floating
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            window.delegate = closer
+            window.contentAspectRatio = aspect
+            window.contentMinSize = NSSize(width: aspect.width / aspect.height * 200, height: 200)
+            // Three quarters of the screen height or half its width, at the right edge.
+            let visible = screen.visibleFrame
+            let factor = min(visible.height * 0.75 / aspect.height, visible.width * 0.5 / aspect.width)
+            let size = NSSize(width: (aspect.width * factor).rounded(), height: (aspect.height * factor).rounded())
+            let content = NSRect(x: visible.maxX - size.width - 24, y: visible.midY - size.height / 2, width: size.width, height: size.height)
+            window.setFrame(window.frameRect(forContentRect: content), display: true)
+        }
+        layer.contentsScale = screen.backingScaleFactor
+        layer.drawableSize = CGSize(width: width, height: height)
+        layer.pixelFormat = mode == .sdr ? .rgba16Float : .bgr10a2Unorm
+        layer.colorspace = CGColorSpace(name: mode.colorSpaceName)
+        // Scaled anyway, so smooth instead of jagged.
+        layer.magnificationFilter = .linear
+        layer.minificationFilter = .linear
+        layer.frame = window.contentView?.bounds ?? .zero
+        layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        overlay.contentsScale = screen.backingScaleFactor
+        overlay.frame = CGRect(x: 10, y: 10, width: 400, height: 90)
+        CATransaction.commit()
+        isWindowed = true
+        if !window.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Back to the borderless full-screen window. `show` then sets size, mode and frame.
+    private func leaveWindow() {
+        window.delegate = nil
+        window.styleMask = .borderless
+        window.level = .screenSaver
+        window.contentAspectRatio = .zero
+        window.contentMinSize = .zero
+        layer.autoresizingMask = []
+        layer.magnificationFilter = .nearest
+        layer.minificationFilter = .nearest
+        isWindowed = false
+    }
+
     func hide() {
         window.orderOut(nil)
         restorePreset()
@@ -138,7 +203,7 @@ final class Receiver: @unchecked Sendable {
     private var latencySum = 0.0
     private var latencyCount = 0
     private var gaps = 0
-    private var format: (width: Int, height: Int, mode: ColorMode, reference: Bool)?
+    private var format: (width: Int, height: Int, mode: ColorMode, reference: Bool, windowed: Bool)?
     private var statsTimer: Timer?
     private var statusItem: NSStatusItem?
     private let statusLine = NSMenuItem(title: "Waiting for the Studio on the Thunderbolt cable", action: nil, keyEquivalent: "")
@@ -192,7 +257,8 @@ final class Receiver: @unchecked Sendable {
         }
         guard let line, output.isVisible else { return }
         let width = lock.withLock { format?.width ?? 0 }
-        output.setOverlay(line + "\n" + (output.isPixelExact(width: width) ? "1:1 pixels" : "SCALED") + (output.isReferenceMode ? ", reference mode" : ", brightness from the MacBook's own setting"))
+        let scaling = output.isWindowed ? "window, scaled" : output.isPixelExact(width: width) ? "1:1 pixels" : "SCALED"
+        output.setOverlay(line + "\n" + scaling + (output.isReferenceMode ? ", reference mode" : ", brightness from the MacBook's own setting"))
     }
 
     private func listenLoop() {
@@ -268,11 +334,12 @@ final class Receiver: @unchecked Sendable {
     }
 
     private func prepareOutput(_ header: Header) {
-        let new = (width: Int(header.width), height: Int(header.height), mode: header.mode, reference: header.referencePreset)
+        let new = (width: Int(header.width), height: Int(header.height), mode: header.mode, reference: header.referencePreset && !header.windowed,
+                   windowed: header.windowed)
         if let format = lock.withLock({ format }), format == new { return }
         let ready = DispatchSemaphore(value: 0)
         Task { @MainActor in
-            await output.show(width: new.width, height: new.height, mode: new.mode, referencePreset: new.reference)
+            await output.show(width: new.width, height: new.height, mode: new.mode, referencePreset: new.reference, windowed: new.windowed)
             ready.signal()
         }
         ready.wait()
@@ -347,4 +414,9 @@ final class Receiver: @unchecked Sendable {
             if lock.withLock({ format == nil }) { NSApp.terminate(nil) }
         }
     }
+}
+
+/// Closing the picture window quits the receiver, which hands the MacBook back as it was.
+final class WindowCloser: NSObject, NSWindowDelegate {
+    func windowWillClose(_: Notification) { NSApp.terminate(nil) }
 }

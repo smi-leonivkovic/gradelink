@@ -5,7 +5,7 @@ import ServiceManagement
 /// Menu bar item on the Studio. Waits for the MacBook, asks, and runs the stream.
 @MainActor
 final class SenderMenu: NSObject {
-    private let makeSender: (ColorMode) -> Sender
+    private let makeSender: (ColorMode, StreamFormat) -> Sender
     private let host: String
     private var mode: ColorMode
     private var sender: Sender?
@@ -33,7 +33,9 @@ final class SenderMenu: NSObject {
     private let loginItem = NSMenuItem(title: "Open at login", action: #selector(toggleLogin), keyEquivalent: "")
 
     /// `startNow` skips the question (command line `send`).
-    init(host: String, mode: ColorMode, startNow: Bool, makeSender: @escaping (ColorMode) -> Sender) {
+    private let formatItems = StreamFormat.allCases.map { NSMenuItem(title: $0.title, action: #selector(chooseFormat), keyEquivalent: "") }
+
+    init(host: String, mode: ColorMode, startNow: Bool, makeSender: @escaping (ColorMode, StreamFormat) -> Sender) {
         self.host = host
         self.mode = mode
         self.makeSender = makeSender
@@ -41,7 +43,9 @@ final class SenderMenu: NSObject {
         let menu = NSMenu()
         menu.autoenablesItems = false
         status.isEnabled = false
-        for entry in [status, toggleItem, .separator(), sdr, hdr, referenceItem, .separator(), patternItem, remoteItem, .separator(), loginItem] {
+        for (entry, format) in zip(formatItems, StreamFormat.allCases) { entry.representedObject = format.rawValue }
+        for entry in [status, toggleItem, .separator(), sdr, hdr, referenceItem, .separator()] + formatItems
+            + [.separator(), patternItem, remoteItem, .separator(), loginItem] {
             entry.target = self
             menu.addItem(entry)
         }
@@ -119,7 +123,7 @@ final class SenderMenu: NSObject {
         hasConnected = false
         disconnectedSince = nil
         watcher?.setLooksForReceiver(false)
-        let new = makeSender(mode)
+        let new = makeSender(mode, format)
         new.setReferencePreset(wantsReference)
         Task {
             do {
@@ -155,12 +159,14 @@ final class SenderMenu: NSObject {
         item.button?.appearsDisabled = !connected
         toggleItem.title = sender == nil ? "Use MacBook as grading monitor" : "Stop"
         toggleItem.isEnabled = !starting && (sender != nil || present)
+        for entry in formatItems { entry.state = entry.representedObject as? String == format.rawValue ? .on : .off }
         sdr.state = mode == .sdr ? .on : .off
         hdr.state = mode == .hdr ? .on : .off
         patternItem.state = pattern == nil ? .off : .on
         patternItem.isEnabled = sender != nil
         referenceItem.state = reference ? .on : .off
-        referenceItem.isEnabled = mode == .sdr
+        // A window shares the panel with other apps, so it never switches the MacBook's preset.
+        referenceItem.isEnabled = mode == .sdr && !format.isWindowed
         remoteItem.isEnabled = sender?.sshTarget != nil
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         guard let sender else {
@@ -194,11 +200,27 @@ final class SenderMenu: NSObject {
 
     private var reference: Bool { UserDefaults.standard.bool(forKey: "sdrReference") }
     /// PQ is absolute, so HDR always needs its reference mode. For SDR it's a choice.
-    private var wantsReference: Bool { mode == .hdr || reference }
+    private var wantsReference: Bool { !format.isWindowed && (mode == .hdr || reference) }
 
     @objc private func toggleReference() {
         UserDefaults.standard.set(!reference, forKey: "sdrReference")
         sender?.setReferencePreset(wantsReference)
+        update()
+    }
+
+    private var format: StreamFormat {
+        UserDefaults.standard.string(forKey: "format").flatMap(StreamFormat.init(rawValue:)) ?? .panel
+    }
+
+    /// The virtual display can't change size, so a running stream starts again with a new one.
+    @objc private func chooseFormat(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, raw != format.rawValue else { return }
+        UserDefaults.standard.set(raw, forKey: "format")
+        if self.sender != nil {
+            stop()
+            waitsForReceiverToClose = false
+            start()
+        }
         update()
     }
 

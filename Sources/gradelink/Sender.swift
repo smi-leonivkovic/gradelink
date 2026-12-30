@@ -56,8 +56,10 @@ private final class Mailbox: @unchecked Sendable {
 
 /// Creates the virtual display, captures it and streams it to the MacBook.
 final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    let width = 3024
+    let width: Int
     let height: Int
+    /// The MacBook shows the picture in a window instead of full screen.
+    let windowed: Bool
 
     let host: String
     let refreshRate: Double
@@ -89,8 +91,10 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     /// SSH target of the MacBook. Set: the receiver is started from here.
     var sshTarget: String?
 
-    init(host: String, mode: ColorMode, refreshRate: Double, height: Int = 1964) {
+    init(host: String, mode: ColorMode, refreshRate: Double, width: Int = 3024, height: Int = 1964, windowed: Bool = false) {
+        self.width = width
         self.height = height
+        self.windowed = windowed
         self.host = host
         self.mode = mode
         self.refreshRate = refreshRate
@@ -365,6 +369,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             header.payloadSize = header.bytesPerRow * header.height
             header.mode = frame.mode
             header.referencePreset = lock.withLock { referencePreset }
+            header.windowed = windowed
             header.wantsReadback = lock.withLock {
                 defer { readbackRequested = false }
                 return readbackRequested

@@ -17,6 +17,26 @@ final class CoreTests: XCTestCase {
         return h
     }
 
+    func testWindowedFlagRoundTripsAndOldHeadersStayFullScreen() {
+        var h = frameHeader()
+        XCTAssertEqual(Header(h.encoded())?.windowed, false)
+        h.windowed = true
+        let decoded = Header(h.encoded())
+        XCTAssertEqual(decoded?.windowed, true)
+        XCTAssertEqual(decoded?.referencePreset, true)
+        XCTAssertEqual(decoded?.wantsReadback, true)
+    }
+
+    func testStreamFormats() {
+        XCTAssertTrue(StreamFormat.panel.size(panelHeight: 1890) == (3024, 1890))
+        XCTAssertTrue(StreamFormat.vertical.size() == (1080, 1920))
+        XCTAssertTrue(StreamFormat.wide.size() == (1920, 1080))
+        XCTAssertFalse(StreamFormat.panel.isWindowed)
+        XCTAssertTrue(StreamFormat.vertical.isWindowed)
+        // Stored by raw value in the defaults.
+        XCTAssertEqual(StreamFormat(rawValue: "vertical"), .vertical)
+    }
+
     func testHeaderRoundTrip() {
         let bytes = frameHeader().encoded()
         XCTAssertEqual(bytes.count, Header.size)

@@ -135,8 +135,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do { try SMAppService.mainApp.register() } catch { log("Open at login: \(error)") }
         }
         let options = options, target = defaults.string(forKey: "ssh")
-        menu = SenderMenu(host: host, mode: options.mode, startNow: options.command == "send") { mode in
-            let sender = Sender(host: host, mode: mode, refreshRate: options.hz, height: options.height)
+        menu = SenderMenu(host: host, mode: options.mode, startNow: options.command == "send") { mode, format in
+            let size = format.size(panelHeight: options.height)
+            let sender = Sender(host: host, mode: mode, refreshRate: options.hz, width: size.width, height: size.height, windowed: format.isWindowed)
             sender.sshTarget = target
             return sender
         }

@@ -1,6 +1,7 @@
 import Carbon.HIToolbox
 import Cocoa
 import GradeLinkCore
+import ServiceManagement
 
 /// MacBook: switches the receiver on and off from the menu bar. While the picture is on it covers the
 /// menu bar, so ⌃⌥⌘G switches as well. The receiver runs as its own process: switching off quits it the
@@ -9,116 +10,245 @@ import GradeLinkCore
 final class MenuSwitch: NSObject {
     nonisolated static let onNotification = Notification.Name("digital.smi.gradelink.on")
     nonisolated static let offNotification = Notification.Name("digital.smi.gradelink.off")
-    nonisolated private static let pidFile = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/GradeLink/menu.pid")
     private static weak var current: MenuSwitch?
 
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let toggleItem = NSMenuItem(title: "GradeLink on (picture from the Studio)", action: #selector(toggle), keyEquivalent: "g")
-    private let localItems = [StreamFormat.vertical, .wide].map { format in
-        let item = NSMenuItem(title: "This MacBook: \(format == .vertical ? "vertical window, 9:16" : "wide window, 16:9")", action: #selector(toggleLocal), keyEquivalent: "")
-        item.representedObject = format.rawValue
-        return item
+    private enum Choice: Equatable {
+        /// Full screen, the picture comes from another Mac.
+        case remote
+        /// Resolve runs here, its clean feed goes into a window.
+        case local(StreamFormat)
+
+        var name: String {
+            switch self {
+            case .remote: "remote"
+            case let .local(format): format.rawValue
+            }
+        }
+
+        init?(name: String) {
+            if name == "remote" { self = .remote; return }
+            guard let format = StreamFormat(rawValue: name), format.isWindowed else { return nil }
+            self = .local(format)
+        }
+
+        var arguments: [String] {
+            switch self {
+            case .remote: ["receive"]
+            case let .local(format): ["local", "--format", format.rawValue]
+            }
+        }
     }
-    private var receiver: Process?
-    /// What the running child shows: nil for the Studio's picture, else the local format.
-    private var running: StreamFormat?
+
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let menu = NSMenu()
+    private let addressItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
+    private var choiceItems: [NSMenuItem] = []
+    private let isLaptop = NSScreen.builtIn != nil
+    private var child: Process?
+    private var running: Choice?
+    /// Starts as soon as the running child is gone.
+    private var next: Choice?
     private var hotKey: EventHotKeyRef?
 
     /// Whether a menu bar instance runs, so `gradelink on` and `off` have someone to tell.
-    nonisolated static func isRunning() -> Bool {
-        guard let text = try? String(contentsOf: pidFile, encoding: .utf8), let pid = pid_t(text) else { return false }
-        return kill(pid, 0) == 0
-    }
+    nonisolated static func isRunning() -> Bool { InstanceLock.isTaken("menu") }
 
-    nonisolated static func post(_ name: Notification.Name) {
-        DistributedNotificationCenter.default().postNotificationName(name, object: nil, userInfo: nil, deliverImmediately: true)
+    nonisolated static func post(_ name: Notification.Name, object: String? = nil) {
+        DistributedNotificationCenter.default().postNotificationName(name, object: object, userInfo: nil, deliverImmediately: true)
     }
 
     override init() {
         super.init()
-        toggleItem.keyEquivalentModifierMask = [.control, .option, .command]
-        toggleItem.target = self
-        let menu = NSMenu()
-        menu.addItem(toggleItem)
+        menu.autoenablesItems = false
+        menu.delegate = self
+        add(heading: "Resolve on this Mac")
+        add("Vertical window, 9:16", .local(.vertical))
+        add("Wide window, 16:9", .local(.wide))
         menu.addItem(.separator())
-        for item in localItems {
-            item.target = self
-            menu.addItem(item)
+        if isLaptop {
+            add(heading: "Resolve on another Mac")
+            add("Full screen, over Thunderbolt", .remote)
+            addressItem.isEnabled = false
+            menu.addItem(addressItem)
+        } else {
+            add("Send to a MacBook…", #selector(sendToMacBook))
         }
         menu.addItem(.separator())
+        loginItem.target = self
+        menu.addItem(loginItem)
+        add("Show Log", #selector(showLog))
         menu.addItem(NSMenuItem(title: "Quit GradeLink", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
         item.menu = menu
         let center = DistributedNotificationCenter.default()
-        center.addObserver(self, selector: #selector(switchOn), name: Self.onNotification, object: nil)
+        center.addObserver(self, selector: #selector(remoteOn), name: Self.onNotification, object: nil)
         center.addObserver(self, selector: #selector(switchOff), name: Self.offNotification, object: nil)
         registerHotKey()
-        try? FileManager.default.createDirectory(at: Self.pidFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? String(getpid()).write(to: Self.pidFile, atomically: true, encoding: .utf8)
         update()
     }
 
-    @objc func toggle() {
-        if receiver == nil { switchOn() } else { switchOff() }
+    private func add(heading: String) {
+        menu.addItem(.sectionHeader(title: heading))
     }
 
-    /// Resolve on this MacBook: GradeLink makes its own display here and shows it in a window.
-    @objc private func toggleLocal(_ item: NSMenuItem) {
-        guard let format = (item.representedObject as? String).flatMap(StreamFormat.init(rawValue:)) else { return }
-        if let receiver {
-            let same = running == format
-            receiver.terminate()
-            receiver.waitUntilExit()
-            if same { return }
+    @discardableResult
+    private func add(_ title: String, _ action: Selector) -> NSMenuItem {
+        let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        entry.target = self
+        menu.addItem(entry)
+        return entry
+    }
+
+    private func add(_ title: String, _ choice: Choice) {
+        let entry = add(title, #selector(choose))
+        entry.representedObject = choice.name
+        choiceItems.append(entry)
+    }
+
+    /// What was on last. Nothing yet means a first start.
+    private var last: Choice? {
+        get {
+            let defaults = UserDefaults.standard
+            if let saved = defaults.string(forKey: "lastChoice").flatMap(Choice.init(name:)) { return saved }
+            // 0.1 had only the other Mac's picture.
+            return isLaptop && defaults.bool(forKey: "menuLoginItemOffered") ? .remote : nil
         }
-        launch(["local", "--format", format.rawValue], showing: format)
+        set { UserDefaults.standard.set(newValue?.name, forKey: "lastChoice") }
     }
 
-    @objc func switchOn() {
-        guard receiver == nil else { return }
-        launch(["receive"], showing: nil)
+    func openedByHand() {
+        guard child == nil else { return }
+        if let last { switchTo(last) } else { welcome() }
     }
 
-    private func launch(_ arguments: [String], showing format: StreamFormat?) {
-        guard receiver == nil, let executable = Bundle.main.executableURL else { return }
+    private func welcome() {
+        let alert = NSAlert()
+        alert.messageText = "Where does DaVinci Resolve run?"
+        alert.informativeText = isLaptop
+            ? "On this Mac, GradeLink shows Resolve's clean feed in a window. From another Mac, it fills this screen over a Thunderbolt cable."
+            : "GradeLink can show Resolve's clean feed in a window here, or send it to a MacBook Pro over a Thunderbolt cable."
+        alert.addButton(withTitle: isLaptop ? "On This Mac" : "Window on This Mac")
+        alert.addButton(withTitle: isLaptop ? "On Another Mac" : "Send to a MacBook…")
+        alert.addButton(withTitle: "Later")
+        alert.window.level = .floating
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: switchTo(.local(.wide))
+        case .alertSecondButtonReturn: if isLaptop { switchTo(.remote) } else { sendToMacBook() }
+        default: break
+        }
+    }
+
+    @objc private func choose(_ entry: NSMenuItem) {
+        guard let choice = (entry.representedObject as? String).flatMap(Choice.init(name:)) else { return }
+        if running == choice { switchOff() } else { switchTo(choice) }
+    }
+
+    /// ⌃⌥⌘G: off, or on with what was on last.
+    func toggle() {
+        if child == nil { openedByHand() } else { switchOff() }
+    }
+
+    /// `gradelink on`, sent by the other Mac over SSH: always its picture. Opening the app again posts it too.
+    @objc private func remoteOn(_ note: Notification) {
+        if note.object as? String == "opened" { openedByHand() } else if running != .remote { switchTo(.remote) }
+    }
+
+    private func switchTo(_ choice: Choice) {
+        last = choice
+        guard child == nil else {
+            next = choice
+            terminateChild()
+            return
+        }
+        launch(choice)
+    }
+
+    private func launch(_ choice: Choice) {
+        guard let executable = Bundle.main.executableURL else { return }
         let process = Process()
         process.executableURL = executable
-        process.arguments = arguments
-        // The receiver's own menu bar item would be a second icon.
+        process.arguments = choice.arguments
+        // The child's own menu bar item would be a second icon.
         process.environment = ProcessInfo.processInfo.environment.merging(["GRADELINK_NO_STATUS_ITEM": "1"]) { $1 }
         process.terminationHandler = { [weak self] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.ended() } }
         }
         do {
             try process.run()
-            receiver = process
-            running = format
+            child = process
+            running = choice
         } catch {
-            log("Receiver: \(error)")
+            log("Can't start \(choice.name): \(error)")
+            showProblem(error)
         }
         update()
     }
 
-    /// SIGTERM: the receiver puts the display back before it quits.
-    @objc func switchOff() { receiver?.terminate() }
-
-    func stop() {
-        receiver?.terminate()
-        receiver?.waitUntilExit()
-        try? FileManager.default.removeItem(at: Self.pidFile)
+    @objc func switchOff() {
+        next = nil
+        terminateChild()
     }
 
-    /// Also when the receiver quits by itself: Esc, or 3 seconds after the Studio stopped sending.
+    /// SIGTERM: the child puts the display back before it quits. One that hangs is killed after 5 seconds.
+    private func terminateChild() {
+        guard let child else { return }
+        child.terminate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            guard child.isRunning else { return }
+            log("The picture process hangs, killing it")
+            kill(child.processIdentifier, SIGKILL)
+        }
+    }
+
+    func stop() {
+        next = nil
+        guard let child else { return }
+        child.terminate()
+        let end = Date(timeIntervalSinceNow: 5)
+        while child.isRunning, Date() < end { usleep(20000) }
+        if child.isRunning { kill(child.processIdentifier, SIGKILL) }
+    }
+
+    /// Also when the child quits by itself: window closed, Esc, or 3 seconds after the other Mac stopped sending.
     private func ended() {
-        receiver = nil
+        child = nil
         running = nil
+        if let next {
+            self.next = nil
+            launch(next)
+        }
+        update()
+    }
+
+    @objc private func sendToMacBook() {
+        guard let address = askForAddress(current: nil) else { return }
+        UserDefaults.standard.set(address, forKey: "host")
+        relaunch()
+    }
+
+    @objc private func showLog() { NSWorkspace.shared.open(logFile) }
+
+    @objc private func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
+        } catch {
+            log("Open at login: \(error)")
+            showProblem(error)
+        }
         update()
     }
 
     private func update() {
-        let on = receiver != nil
-        toggleItem.state = on && running == nil ? .on : .off
-        for item in localItems { item.state = on && item.representedObject as? String == running?.rawValue ? .on : .off }
+        for entry in choiceItems {
+            entry.state = entry.representedObject as? String == running?.name ? .on : .off
+            let isLast = entry.representedObject as? String == last?.name
+            entry.keyEquivalent = isLast ? "g" : ""
+            entry.keyEquivalentModifierMask = isLast ? [.control, .option, .command] : []
+        }
+        addressItem.title = Receiver.thunderboltAddress.map { "This Mac's address: \($0)" } ?? "No Thunderbolt cable connected"
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        let on = child != nil
         item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "GradeLink")
         item.button?.appearsDisabled = !on
         item.button?.toolTip = on ? "GradeLink is on (⌃⌥⌘G switches it off)" : "GradeLink is off"
@@ -135,4 +265,9 @@ final class MenuSwitch: NSObject {
         let id = EventHotKeyID(signature: OSType(0x474C_4E4B), id: 1) // "GLNK"
         RegisterEventHotKey(UInt32(kVK_ANSI_G), UInt32(controlKey | optionKey | cmdKey), id, GetApplicationEventTarget(), 0, &hotKey)
     }
+}
+
+extension MenuSwitch: NSMenuDelegate {
+    /// The cable may have come or gone since.
+    func menuNeedsUpdate(_: NSMenu) { update() }
 }

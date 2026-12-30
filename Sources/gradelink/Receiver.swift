@@ -11,6 +11,16 @@ final class OutputWindow {
     let layer = CAMetalLayer()
     private let window: KeyWindow
     private let overlay = CATextLayer()
+    private let hint = CATextLayer()
+    private var title = "GradeLink"
+    /// In the middle while there is no picture, in the title bar once there is one.
+    private let pickButton = NSButton(title: "Show Resolve's Clean Feed Here", target: nil, action: nil)
+    private let titleButton = NSButton(title: "Clean Feed", target: nil, action: nil)
+    private let titleBar = NSTitlebarAccessoryViewController()
+    /// Set on one Mac only: there Resolve can be asked to send its feed here.
+    var onPick: (() -> Void)?
+    private var note: String?
+    private var status: (FeedStatus, Bool)?
     private var originalMode: CGDisplayMode?
     private var displayID: CGDirectDisplayID?
     var statsVisible = false { didSet { overlay.isHidden = !statsVisible } }
@@ -46,16 +56,46 @@ final class OutputWindow {
         overlay.isHidden = true
         overlay.zPosition = 10
         view.layer?.addSublayer(overlay)
+
+        hint.fontSize = 15
+        hint.font = NSFont.systemFont(ofSize: 15)
+        hint.foregroundColor = CGColor(gray: 0.7, alpha: 1)
+        hint.alignmentMode = .center
+        hint.isWrapped = true
+        hint.isHidden = true
+        hint.zPosition = 10
+        view.layer?.addSublayer(hint)
+
+        for button in [pickButton, titleButton] {
+            button.target = self
+            button.action = #selector(pick)
+            button.toolTip = "Chooses Workspace > Video Clean Feed > GradeLink in Resolve"
+        }
+        pickButton.bezelStyle = .rounded
+        pickButton.controlSize = .large
+        pickButton.isHidden = true
+        pickButton.wantsLayer = true
+        pickButton.layer?.zPosition = 20
+        pickButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pickButton)
+        NSLayoutConstraint.activate([
+            pickButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            pickButton.topAnchor.constraint(equalTo: view.centerYAnchor, constant: 12),
+        ])
+        titleButton.bezelStyle = .accessoryBarAction
+        titleButton.controlSize = .small
+        titleButton.sizeToFit()
+        titleBar.view = titleButton
+        titleBar.layoutAttribute = .trailing
     }
 
     func show(width: Int, height: Int, mode: ColorMode, referencePreset: Bool, windowed: Bool = false) async {
         if windowed { return showWindowed(width: width, height: height, mode: mode) }
         let wasWindowed = isWindowed
         if wasWindowed { leaveWindow() }
-        let screen = NSScreen.screens.first {
-            CGDisplayIsBuiltin(($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0) != 0
-        } ?? NSScreen.main
-        guard let screen, let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return }
+        let screen = NSScreen.forWindow
+        guard let screen else { return }
+        let id = screen.displayID
         displayID = id
         if referencePreset { usePreset(for: mode, on: id) } else { restorePreset() }
         if !window.isVisible || wasWindowed, let current = CGDisplayCopyDisplayMode(id), current.pixelWidth != width || current.width * 2 != width {
@@ -104,9 +144,7 @@ final class OutputWindow {
 
     func restorePreset() {
         guard let saved = UserDefaults.standard.string(forKey: Self.presetKey) else { return }
-        let builtIn = NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }
-            .first { CGDisplayIsBuiltin($0) != 0 }
-        if let id = displayID ?? builtIn, GLSetDisplayPreset(id, saved) { UserDefaults.standard.removeObject(forKey: Self.presetKey) }
+        if let id = displayID ?? NSScreen.builtIn?.displayID, GLSetDisplayPreset(id, saved) { UserDefaults.standard.removeObject(forKey: Self.presetKey) }
     }
 
     func isPixelExact(width: Int) -> Bool {
@@ -121,14 +159,42 @@ final class OutputWindow {
 
     func setOverlay(_ text: String) { overlay.string = text }
 
+    /// Until there is a picture the window says what is missing.
+    func setStatus(_ new: FeedStatus, hasPicture: Bool) {
+        status = (new, hasPicture)
+        if new == .live { note = nil }
+        updateStatus()
+    }
+
+    /// What the button is doing, or why it failed. Stands in for the usual hint.
+    func setNote(_ text: String?) {
+        note = text
+        updateStatus()
+    }
+
+    private func updateStatus() {
+        guard let (status, hasPicture) = status else { return }
+        // Over a picture only the title may talk.
+        title = hasPicture ? note?.components(separatedBy: "\n").first ?? status.title : status.title
+        if isWindowed { window.title = title }
+        let text = hasPicture || status == .live ? "" : note ?? status.hint
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hint.string = text
+        hint.isHidden = text.isEmpty
+        CATransaction.commit()
+        pickButton.isHidden = onPick == nil || hasPicture || !status.canPick
+        titleBar.isHidden = onPick == nil || !hasPicture
+    }
+
+    @objc private func pick() { onPick?() }
+
     /// A window next to other apps: the MacBook keeps its resolution and preset, the picture is scaled to the window.
     private func showWindowed(width: Int, height: Int, mode: ColorMode) {
         restorePreset()
         if let id = displayID, let originalMode { CGDisplaySetDisplayMode(id, originalMode, nil) }
         originalMode = nil
-        let screen = NSScreen.screens.first {
-            CGDisplayIsBuiltin(($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0) != 0
-        } ?? NSScreen.main
+        let screen = NSScreen.forWindow
         guard let screen else { return }
         let aspect = NSSize(width: width, height: height)
         let reshape = !isWindowed || !window.isVisible || window.contentAspectRatio != aspect
@@ -136,7 +202,9 @@ final class OutputWindow {
         CATransaction.setDisableActions(true)
         if reshape {
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            window.title = "GradeLink"
+            window.title = title
+            if onPick != nil, window.titlebarAccessoryViewControllers.isEmpty { window.addTitlebarAccessoryViewController(titleBar) }
+            updateStatus()
             window.level = .floating
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.delegate = closer
@@ -148,6 +216,11 @@ final class OutputWindow {
             let size = NSSize(width: (aspect.width * factor).rounded(), height: (aspect.height * factor).rounded())
             let content = NSRect(x: visible.maxX - size.width - 24, y: visible.midY - size.height / 2, width: size.width, height: size.height)
             window.setFrame(window.frameRect(forContentRect: content), display: true)
+            // Back where it was last time, one place per format.
+            closer.frameName = ""
+            let name = "GradeLink \(width)x\(height)"
+            window.setFrameUsingName(name)
+            closer.frameName = name
         }
         layer.contentsScale = screen.backingScaleFactor
         layer.drawableSize = CGSize(width: width, height: height)
@@ -160,6 +233,10 @@ final class OutputWindow {
         layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         overlay.contentsScale = screen.backingScaleFactor
         overlay.frame = CGRect(x: 10, y: 10, width: 400, height: 90)
+        let bounds = window.contentView?.bounds ?? .zero
+        hint.contentsScale = screen.backingScaleFactor
+        hint.frame = CGRect(x: 16, y: bounds.midY, width: max(bounds.width - 32, 0), height: 76)
+        hint.autoresizingMask = [.layerWidthSizable, .layerMinYMargin, .layerMaxYMargin]
         CATransaction.commit()
         isWindowed = true
         if !window.isVisible {
@@ -224,6 +301,26 @@ final class Receiver: @unchecked Sendable {
     func stop() { output.hide() }
 
     @MainActor
+    func setStatus(_ status: FeedStatus, hasPicture: Bool) {
+        output.setStatus(status, hasPicture: hasPicture)
+    }
+
+    /// The window gets a button that picks GradeLink as clean feed in Resolve.
+    @MainActor
+    func offerPicker() {
+        let picker = CleanFeedPicker()
+        output.onPick = { [output] in picker.pick { output.setNote($0) } }
+    }
+
+    /// For the menu: what to enter on the other Mac.
+    static var thunderboltAddress: String? {
+        guard var address = ThunderboltBridge.address() else { return nil }
+        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &address, &text, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+        return String(cString: text)
+    }
+
+    @MainActor
     func start() {
         output.restorePreset()
         let menu = NSMenu()
@@ -239,7 +336,13 @@ final class Receiver: @unchecked Sendable {
             statusItem = item
         }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [output] event in
-            if event.keyCode == 53 { NSApp.terminate(nil); return nil } // Esc
+            // Esc leaves the full screen. A window has a close button, and Esc is hit too easily while working next to it.
+            if event.keyCode == 53, !output.isWindowed { NSApp.terminate(nil); return nil }
+            if event.modifierFlags.contains(.command) {
+                guard ["w", "q"].contains(event.charactersIgnoringModifiers) else { return event }
+                NSApp.terminate(nil)
+                return nil
+            }
             if event.charactersIgnoringModifiers == "s" { output.statsVisible.toggle(); return nil }
             return event
         }
@@ -289,7 +392,8 @@ final class Receiver: @unchecked Sendable {
 
     private func receive(_ connection: Connection) throws {
         lock.withLock { clock = ClockSync(); gaps = 0 }
-        IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "GradeLink is showing the Studio's picture" as CFString, &sleepAssertion)
+        // On one Mac the playback in Resolve keeps the screen awake. A forgotten window must not.
+        if link.interface != Link.loopback.interface { IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "GradeLink is showing the Studio's picture" as CFString, &sleepAssertion) }
         let pings = DispatchSource.makeTimerSource(queue: .global(qos: .userInteractive))
         pings.schedule(deadline: .now(), repeating: 0.25)
         pings.setEventHandler {
@@ -409,7 +513,8 @@ final class Receiver: @unchecked Sendable {
     /// Gives a dropped connection 3 seconds to come back. Then the app quits, which puts the MacBook's
     /// own desktop back, and opening it again starts the next stream.
     private func ended() {
-        IOPMAssertionRelease(sleepAssertion)
+        if sleepAssertion != 0 { IOPMAssertionRelease(sleepAssertion) }
+        sleepAssertion = 0
         guard lock.withLock({ defer { format = nil }; return format != nil }) else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
@@ -420,5 +525,18 @@ final class Receiver: @unchecked Sendable {
 
 /// Closing the picture window quits the receiver, which hands the MacBook back as it was.
 final class WindowCloser: NSObject, NSWindowDelegate {
-    func windowWillClose(_: Notification) { NSApp.terminate(nil) }
+    var frameName = ""
+
+    func windowWillClose(_: Notification) {
+        log("Window closed")
+        NSApp.terminate(nil)
+    }
+
+    func windowDidMove(_ note: Notification) { save(note) }
+    func windowDidEndLiveResize(_ note: Notification) { save(note) }
+
+    private func save(_ note: Notification) {
+        guard !frameName.isEmpty else { return }
+        (note.object as? NSWindow)?.saveFrame(usingName: frameName)
+    }
 }

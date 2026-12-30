@@ -8,7 +8,7 @@ enum RemoteReceiver {
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         ssh.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", target,
                          "pgrep -f 'MacOS/gradelink[ ]receive' >/dev/null || ~/Applications/GradeLink.app/Contents/MacOS/gradelink on || "
-                         + "open -n ~/Applications/GradeLink.app --stderr ~/Library/Logs/GradeLink.log --args receive"]
+                         + "open -n ~/Applications/GradeLink.app --args receive"]
         ssh.standardInput = FileHandle.nullDevice
         do { try ssh.run() } catch { return false }
         ssh.waitUntilExit()

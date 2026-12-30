@@ -1,10 +1,71 @@
 # GradeLink
 
-Use a MacBook Pro's XDR panel as an uncompressed grading display for a Mac Studio, over one Thunderbolt cable.
+DaVinci Resolve's clean feed without extra hardware. Two ways to use it:
 
-The Studio gets a virtual 3024 x 1964 display. Its picture is captured, sent without a codec over the Thunderbolt Bridge and copied byte for byte into a fullscreen Metal layer on the MacBook.
+- **One Mac:** the clean feed in a floating, resizable window next to your other apps. 9:16 for vertical timelines or 16:9.
+- **Two Macs:** a MacBook Pro's XDR panel as an uncompressed full-screen grading display for another Mac, over one Thunderbolt cable.
 
-## Measured
+GradeLink adds a virtual display, Resolve puts its clean feed on it, and GradeLink shows that picture. No codec in between.
+
+## Install
+
+Needs macOS 15 or later and Apple's developer tools (`xcode-select --install`). There is no ready-made download yet, the script builds it on your Mac.
+
+```sh
+git clone https://github.com/smi-leonivkovic/gradelink.git
+cd gradelink
+scripts/install.sh
+```
+
+It installs to `~/Applications` and opens GradeLink in the menu bar. To update: `git pull`, then the script again. It also creates a local signing certificate, so macOS keeps your permissions across updates.
+
+## One Mac
+
+1. Open GradeLink and choose **On This Mac**. Later you switch between 9:16 and 16:9 in the menu bar.
+2. macOS asks for **Screen Recording**. Allow it, then choose the window in the menu again.
+3. Press **Show Resolve's Clean Feed Here** in the window. The first time macOS asks for **Accessibility**, because the button presses Resolve's own menu item.
+
+Without Accessibility, choose it in Resolve yourself: Workspace > Video Clean Feed > GradeLink. The button needs Resolve in English.
+
+The window plays live while Resolve is in front. Resolve hides its clean feed as soon as another app is in front, so the window keeps the last frame and its title says paused.
+
+The window remembers its place and size per format. The picture is scaled to the window, so use it for framing and reference, not for 1:1 pixels.
+
+## Two Macs
+
+1. Install GradeLink on both and connect them with a Thunderbolt cable.
+2. On the MacBook, choose **On Another Mac**. The menu shows the address of its Thunderbolt Bridge.
+3. On the Mac with Resolve, choose **Send to a MacBook…** and enter that address. Allow **Screen Recording**.
+4. In Resolve: Workspace > Video Clean Feed > GradeLink.
+
+`Esc` on the MacBook ends it, and both Macs go back to how they were. `S` shows stats.
+
+- Sending from a laptop has no menu entry yet: `gradelink send --to <address>`.
+- **Format** in the sender's menu: full panel for the 14-inch (3024 x 1964) or 16-inch MacBook Pro (3456 x 2234), or a window. The 16-inch size is untested, reports welcome.
+- SDR uses the MacBook's own display preset and brightness. **SDR reference brightness** switches to HDTV Video (BT.709-BT.1886), fixed at 100 nits. HDR always switches to HDR Video (P3-ST 2084).
+- The picture uses the full panel, so the notch covers part of 3:2 and vertical pictures. `--below-notch yes` starts below it.
+- `--hz 50` fits 25 fps (default), `48` for 24, `60` for 30.
+- With an SSH key on the MacBook, the sender can start GradeLink there by itself: `gradelink send --to <address> --ssh <host>`, once. `scripts/deploy.sh <host>` installs a build over SSH.
+
+The command line tool is `~/Applications/GradeLink.app/Contents/MacOS/gradelink`.
+
+## Resolve settings
+
+**Use Mac display color profiles for viewers** must be on, for HDR also **Use 10-bit precision in viewers if available**.
+
+## When something doesn't work
+
+| What you see | What to do |
+| --- | --- |
+| The window stays black with a hint | Do what the hint says. It follows what Resolve is doing. |
+| GradeLink isn't in Resolve's menu | Start GradeLink first, then restart Resolve. |
+| "macOS sends no picture of the GradeLink display" | Log out and back in. macOS sometimes stops capturing new displays, and only that clears it. |
+| The button says it can't find the menu | Open a project in Resolve, and set its language to English. |
+| Windows or the mouse vanish off the edge | They are on the GradeLink display. Move it in System Settings > Displays. |
+
+For a bug report: menu bar > **Show Log**. The file is `~/Library/Logs/GradeLink.log`.
+
+## Measured, two Macs
 
 Mac Studio M5 Max to MacBook Pro 14" M3 Pro, macOS 27, 50 Hz. "Error" is the pattern drawn on the Studio against the pixels handed to the MacBook's compositor, in 10-bit codes.
 
@@ -19,38 +80,6 @@ Mac Studio M5 Max to MacBook Pro 14" M3 Pro, macOS 27, 50 Hz. "Error" is the pat
 The link itself carries about 36 Gbit/s. Repeat the measurement with `gradelink check`.
 
 Not measured: the light coming off the panel. That needs a meter.
-
-## Start
-
-Open **GradeLink on the MacBook**. The Studio notices it over the cable, creates the display and sends its picture. `Esc` ends it, and both Macs go back to how they were.
-
-Or from the Studio: when you connect the MacBook while its app is closed, the Studio asks **Use the MacBook as a grading monitor?** and starts the app there over SSH.
-
-For this GradeLink waits in the Studio's menu bar and opens at login.
-
-In Resolve: Workspace > Video Clean Feed > GradeLink. **Use Mac display color profiles for viewers** must be on, for HDR also **Use 10-bit precision in viewers if available**.
-
-- Resolve hides its clean feed whenever another app is in front. GradeLink holds the last picture until Resolve is back, so playback in the background shows a still.
-- Format, in the Studio's menu: **Full MacBook panel** (3024 x 1964, 1:1 pixels), **Vertical window, 9:16** (1080 x 1920) or **Wide window, 16:9** (1920 x 1080). The window formats open a resizable window that keeps its aspect ratio and floats above other apps, so the MacBook stays usable next to it. They never change the MacBook's resolution or preset, and the picture is scaled to the window. Closing the window ends it. Changing the format restarts the stream, so pick Video Clean Feed > GradeLink in Resolve again.
-- Only the MacBook, Resolve running on it: menu bar **This MacBook: vertical window, 9:16** or **wide window, 16:9**, or `gradelink local --format vertical|wide`. Then pick Video Clean Feed > GradeLink in Resolve. The window plays live while Resolve is in front. Resolve hides its clean feed when another app is in front, and the window then keeps the last frame. It stays black until the feed shows for the first time.
-- SDR uses the MacBook's own display preset and brightness. **SDR reference brightness** in the Studio's menu switches to HDTV Video (BT.709-BT.1886), fixed at 100 nits. HDR always switches to HDR Video (P3-ST 2084).
-- The picture uses the full 3024 x 1964, so the notch covers part of 3:2 and vertical pictures. `--below-notch yes` starts below it.
-- On the MacBook `S` shows stats.
-
-## Set up once
-
-Needs macOS 15 or later, Xcode on the Mac that builds, and SSH with a key from the Studio to the MacBook.
-
-```sh
-scripts/make-signing-identity.sh                     # once, so macOS keeps the permission across builds
-scripts/deploy.sh <ssh host of the MacBook>          # builds, installs to ~/Applications on the MacBook
-cp -R dist/GradeLink.app ~/Applications/
-~/Applications/GradeLink.app/Contents/MacOS/gradelink send --to <MacBook's Thunderbolt Bridge IP> --ssh <ssh host>
-```
-
-Address and host are remembered. macOS asks once for Screen Recording on the Studio.
-
-`--hz 50` fits 25 fps (default), `48` for 24, `60` for 30.
 
 ## Test pattern
 
@@ -71,7 +100,7 @@ Patches for a meter, left to right. HDR: 0, 1, 5, 10, 48, 100, 203, 400, 600, 10
 ## Limits
 
 - `CGVirtualDisplay` and the preset switch (`MonitorPanel`) are private APIs. A macOS update can break them.
-- No authentication or encryption. The socket is pinned to `bridge0`, so whoever is on the cable can send a picture.
+- No authentication or encryption. With two Macs the socket is pinned to `bridge0`, so whoever is on the cable can send a picture. On one Mac it stays on the loopback interface.
 - One direction only: no mouse or keyboard back.
 - Not a replacement for a calibrated reference monitor on a DeckLink or UltraStudio for final HDR delivery.
 

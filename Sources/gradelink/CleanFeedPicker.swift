@@ -1,0 +1,92 @@
+import ApplicationServices
+import Cocoa
+
+/// Chooses Workspace > Video Clean Feed > GradeLink in Resolve for the button in the window.
+/// Resolve has no scripting call for this, so it presses the menu item through Accessibility.
+@MainActor
+final class CleanFeedPicker {
+    private var attempt: Task<Void, Never>?
+
+    private enum Outcome {
+        case picked
+        /// Worth another try: Resolve lists a new display only after a moment.
+        case notYet(String)
+    }
+
+    /// `report` gets a short line to show, nil once the feed is on GradeLink.
+    func pick(report: @escaping @MainActor (String?) -> Void) {
+        attempt?.cancel()
+        attempt = Task { @MainActor in
+            guard Self.resolve != nil else { return report("Open DaVinci Resolve first.") }
+            // Shows macOS's own question the first time.
+            if !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) {
+                log("Clean feed button: waiting for the Accessibility permission")
+                report("Allow GradeLink under System Settings > Privacy & Security > Accessibility.\nIt goes on by itself after that.")
+                let end = CACurrentMediaTime() + 180
+                while !AXIsProcessTrusted() {
+                    guard !Task.isCancelled else { return }
+                    guard CACurrentMediaTime() < end else { return report("No Accessibility permission. Choose Workspace > Video Clean Feed > GradeLink in Resolve yourself.") }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+            report("Switching the clean feed in Resolve")
+            var problem = ""
+            for _ in 0 ..< 8 {
+                guard !Task.isCancelled else { return }
+                switch Self.tryOnce() {
+                case .picked:
+                    log("Clean feed button: GradeLink is picked in Resolve")
+                    // Resolve shows the feed only while it is in front.
+                    Self.resolve?.activate()
+                    return report(nil)
+                case let .notYet(why): problem = why
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+            log("Clean feed button: \(problem)")
+            report(problem)
+        }
+    }
+
+    private static var resolve: NSRunningApplication? {
+        NSWorkspace.shared.runningApplications.first {
+            $0.activationPolicy == .regular
+                && ($0.bundleIdentifier?.hasPrefix("com.blackmagic-design.DaVinciResolve") == true || $0.localizedName?.contains("DaVinci Resolve") == true)
+        }
+    }
+
+    private static func tryOnce() -> Outcome {
+        guard let app = resolve else { return .notYet("Resolve isn't open.") }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 2)
+        // By name only. Other Resolve menus list displays too, and picking there would move its main window.
+        guard let bar = element(root, kAXMenuBarAttribute), let workspace = item(in: bar, titled: { $0 == "Workspace" }),
+              let feedMenu = item(in: children(workspace).first, titled: { $0 == "Video Clean Feed" }) else {
+            return .notYet("Can't find Workspace > Video Clean Feed in Resolve. The button needs Resolve in English, with a project open.")
+        }
+        guard let entry = item(in: children(feedMenu).first, titled: { $0.contains("GradeLink") }) else {
+            return .notYet("Resolve doesn't list GradeLink yet. Try again, or restart Resolve.")
+        }
+        if let mark = attribute(entry, kAXMenuItemMarkCharAttribute) as? String, !mark.isEmpty { return .picked }
+        if attribute(entry, kAXEnabledAttribute) as? Bool == false { return .notYet("GradeLink is greyed out in Resolve. Its main window may be on that display.") }
+        let result = AXUIElementPerformAction(entry, kAXPressAction as CFString)
+        // Resolve can be too busy switching to answer in time. The next round reads the check mark.
+        return result == .success ? .picked : .notYet("Resolve didn't react (\(result.rawValue)). Try again.")
+    }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+
+    private static func element(_ parent: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let value = attribute(parent, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private static func children(_ element: AXUIElement) -> [AXUIElement] { attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+
+    private static func item(in menu: AXUIElement?, titled matches: (String) -> Bool) -> AXUIElement? {
+        menu.map(children)?.first { (attribute($0, kAXTitleAttribute) as? String).map(matches) ?? false }
+    }
+}

@@ -28,7 +28,9 @@ final class CoreTests: XCTestCase {
     }
 
     func testStreamFormats() {
-        XCTAssertTrue(StreamFormat.panel.size(panelHeight: 1890) == (3024, 1890))
+        XCTAssertTrue(StreamFormat.panel.size(belowNotch: true) == (3024, 1890))
+        XCTAssertTrue(StreamFormat.panel16.size() == (3456, 2234))
+        XCTAssertFalse(StreamFormat.panel16.isWindowed)
         XCTAssertTrue(StreamFormat.vertical.size() == (1080, 1920))
         XCTAssertTrue(StreamFormat.wide.size() == (1920, 1080))
         XCTAssertFalse(StreamFormat.panel.isWindowed)
@@ -145,6 +147,15 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(gate.passes(feedVisible: false, resolveActive: true, now: 3601)) // on its way back
         XCTAssertFalse(gate.passes(feedVisible: true, resolveActive: true, now: 3601.1))
         XCTAssertTrue(gate.passes(feedVisible: true, resolveActive: true, now: 3601.3))
+    }
+
+    func testFeedStatusSaysWhatToDo() {
+        XCTAssertEqual(FeedStatus(resolveRunning: false, feedVisible: nil, activeFor: nil), .resolveClosed)
+        XCTAssertEqual(FeedStatus(resolveRunning: true, feedVisible: nil, activeFor: 10), .notPicked)
+        XCTAssertEqual(FeedStatus(resolveRunning: true, feedVisible: false, activeFor: nil), .background)
+        XCTAssertEqual(FeedStatus(resolveRunning: true, feedVisible: false, activeFor: 0.5), .background) // on its way back
+        XCTAssertEqual(FeedStatus(resolveRunning: true, feedVisible: false, activeFor: 2), .notPicked)
+        XCTAssertEqual(FeedStatus(resolveRunning: true, feedVisible: true, activeFor: 2), .live)
     }
 
     func testFeedGateSendsNothingWithoutAFeedOnTheSameMac() {

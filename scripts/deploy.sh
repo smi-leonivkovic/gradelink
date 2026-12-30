@@ -8,4 +8,4 @@ shift
 ./scripts/build-app.sh
 ssh "$@" "$target" 'mkdir -p ~/Applications; pkill -x gradelink || true'
 rsync -a --delete -e "ssh $*" dist/GradeLink.app/ "$target:Applications/GradeLink.app/"
-ssh "$@" "$target" 'open -n ~/Applications/GradeLink.app --stderr ~/Library/Logs/GradeLink.log --args receive'
+ssh "$@" "$target" 'open -n ~/Applications/GradeLink.app --args receive'

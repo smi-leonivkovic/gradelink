@@ -10,8 +10,8 @@ private final class ReadbackBox: @unchecked Sendable {
 
 /// Measures the whole chain: pattern on the virtual display -> capture -> cable -> drawable on the MacBook -> back.
 @MainActor
-func runCheck(host: String, refreshRate: Double, seconds: Double, height: Int) async throws -> Bool {
-    let sender = Sender(host: host, mode: .sdr, refreshRate: refreshRate, height: height)
+func runCheck(host: String, refreshRate: Double, seconds: Double, width: Int, height: Int) async throws -> Bool {
+    let sender = Sender(host: host, mode: .sdr, refreshRate: refreshRate, width: width, height: height)
     let box = ReadbackBox()
     sender.feed.setBypassed(true)
     sender.onReadback = { box.put($0) }

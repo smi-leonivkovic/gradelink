@@ -30,6 +30,8 @@ final class SenderMenu: NSObject {
     private let referenceItem = NSMenuItem(title: "SDR reference brightness (100 nits)", action: #selector(toggleReference), keyEquivalent: "")
     private let patternItem = NSMenuItem(title: "Test pattern", action: #selector(togglePattern), keyEquivalent: "")
     private let remoteItem = NSMenuItem(title: "Restart on the MacBook", action: #selector(startRemote), keyEquivalent: "")
+    private let addressItem = NSMenuItem(title: "MacBook Address…", action: #selector(changeAddress), keyEquivalent: "")
+    private let logItem = NSMenuItem(title: "Show Log", action: #selector(showLog), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Open at login", action: #selector(toggleLogin), keyEquivalent: "")
 
     /// `startNow` skips the question (command line `send`).
@@ -45,7 +47,7 @@ final class SenderMenu: NSObject {
         status.isEnabled = false
         for (entry, format) in zip(formatItems, StreamFormat.allCases) { entry.representedObject = format.rawValue }
         for entry in [status, toggleItem, .separator(), sdr, hdr, referenceItem, .separator()] + formatItems
-            + [.separator(), patternItem, remoteItem, .separator(), loginItem] {
+            + [.separator(), patternItem, remoteItem, .separator(), addressItem, loginItem, logItem] {
             entry.target = self
             menu.addItem(entry)
         }
@@ -125,6 +127,7 @@ final class SenderMenu: NSObject {
         watcher?.setLooksForReceiver(false)
         let new = makeSender(mode, format)
         new.setReferencePreset(wantsReference)
+        new.onUserStop = { [weak self] in self?.stop(); self?.update() }
         Task {
             do {
                 try await new.start()
@@ -134,6 +137,9 @@ final class SenderMenu: NSObject {
                 problem = "\(error)"
                 watcher?.setLooksForReceiver(true)
                 log("\(error)")
+                starting = false
+                update()
+                if error is ScreenRecordingMissing { showProblem(error) }
             }
             starting = false
             update()
@@ -189,6 +195,16 @@ final class SenderMenu: NSObject {
 
     @objc private func startRemote() {
         if let sender, let target = sender.sshTarget { sender.startRemote(target) }
+    }
+
+    @objc private func showLog() { NSWorkspace.shared.open(logFile) }
+
+    @objc private func changeAddress() {
+        guard let new = askForAddress(current: host), new != host else { return }
+        UserDefaults.standard.set(new, forKey: "host")
+        // It belonged to the old address.
+        UserDefaults.standard.removeObject(forKey: "ssh")
+        relaunch()
     }
 
     @objc private func toggleLogin() {

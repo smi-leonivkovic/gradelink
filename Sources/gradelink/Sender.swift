@@ -90,6 +90,15 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var readbackRequested = false
     /// The cable, or loopback when both ends run on this Mac.
     var link = Link.thunderbolt
+    /// What Resolve's clean feed does, and whether a picture of it went out yet. Called on every change.
+    @MainActor var onStatus: ((FeedStatus, Bool) -> Void)?
+    /// Someone pressed Stop Sharing in macOS's own menu.
+    @MainActor var onUserStop: (() -> Void)?
+    @MainActor private var lastStatus: (FeedStatus, Bool)?
+    /// Set when a capture starts, cleared by its first frame.
+    private var silentSince: Double?
+    @MainActor private var silentRestarts = 0
+    private var pictureSent = false
     /// SSH target of the MacBook. Set: the receiver is started from here.
     var sshTarget: String?
 
@@ -143,8 +152,30 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     @MainActor
     func start() async throws {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            throw LinkError("Allow GradeLink under System Settings > Privacy & Security > Screen & System Audio Recording, then start it again")
+            throw ScreenRecordingMissing()
         }
+        try await createDisplay()
+        try await startCapture()
+        // Also flushes: a still picture sends no further frame once the feed is back.
+        let check: @Sendable () -> Void = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isStopped else { return }
+                self.feed.refresh(display: self.displayID)
+                self.captureQueue.async { self.flushHeld() }
+                self.watchCapture()
+            }
+        }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in check() }
+        focusObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in check() }
+        RunLoop.main.add(timer, forMode: .common)
+        feedTimer = timer
+        if let sshTarget { startRemote(sshTarget) }
+        Thread { [self] in networkLoop() }.start()
+    }
+
+    @MainActor
+    private func createDisplay() async throws {
+        display = nil
         // macOS refuses a serial that is taken, also by a display a crashed GradeLink left behind. Local ones start at 2.
         var ids = [CGDirectDisplayID](repeating: 0, count: 32), count: UInt32 = 0
         CGGetOnlineDisplayList(32, &ids, &count)
@@ -162,21 +193,6 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             throw LinkError("The virtual display never came online")
         }
         try await selectNativeMode()
-        try await startCapture()
-        // Also flushes: a still picture sends no further frame once the feed is back.
-        let check: @Sendable () -> Void = { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, !self.isStopped else { return }
-                self.feed.refresh(display: self.displayID)
-                self.captureQueue.async { self.flushHeld() }
-            }
-        }
-        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in check() }
-        focusObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in check() }
-        RunLoop.main.add(timer, forMode: .common)
-        feedTimer = timer
-        if let sshTarget { startRemote(sshTarget) }
-        Thread { [self] in networkLoop() }.start()
     }
 
     /// macOS starts the display at 1512 x 982. Without this every pixel would be scaled.
@@ -224,6 +240,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         captureQueue.sync { streamMode = mode }
         lock.withLock { lastFrame = nil }
         captureQueue.sync { held = nil; holdBuffer = HoldBuffer() }
+        lock.withLock { silentSince = CACurrentMediaTime() }
         let new = SCStream(filter: SCContentFilter(display: target, excludingWindows: indicator), configuration: config, delegate: self)
         try new.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
         try await new.startCapture()
@@ -237,9 +254,32 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         // Not SCStreamFrameInfo.displayTime: that lies in the future and makes the latency look like zero.
         guard let copy = ownCopy(of: buffer) else { return }
         let frame = Mailbox.Frame(buffer: copy, time: CACurrentMediaTime(), mode: streamMode, drawn: drawTime?(copy))
-        lock.withLock { stats.captured += 1 }
+        lock.withLock { stats.captured += 1; silentSince = nil }
         held = frame
         flushHeld()
+    }
+
+    /// A new capture always begins with a full frame. None for 5 s means macOS got stuck: one new try, then say so.
+    @MainActor
+    private func watchCapture() {
+        let (since, sent) = lock.withLock { (silentSince, pictureSent) }
+        let isSilent = since.map { CACurrentMediaTime() - $0 > 5 } ?? false
+        if since == nil { silentRestarts = 0 }
+        if isSilent, silentRestarts == 0 {
+            silentRestarts = 1
+            lock.withLock { silentSince = CACurrentMediaTime() }
+            log("No picture from macOS for 5 s, starting the capture again")
+            Task { do { try await startCapture() } catch { log("Capture restart failed: \(error)") } }
+            return
+        }
+        if isSilent, silentRestarts == 1 {
+            silentRestarts = 2
+            log("Still no picture. macOS needs a logout or restart to capture new displays again.")
+        }
+        let status = silentRestarts == 2 ? FeedStatus.noCapture : feed.status
+        if let lastStatus, lastStatus == (status, sent) { return }
+        lastStatus = (status, sent)
+        onStatus?(status, sent)
     }
 
     private var copyPool: CVPixelBufferPool?
@@ -300,6 +340,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         guard let frame = held else { return }
         held = nil
         send(frame)
+        lock.withLock { pictureSent = true }
         holdBuffer.sent(frame, now: now)
     }
 
@@ -325,15 +366,30 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     func stream(_ stopped: SCStream, didStopWithError error: Error) {
         // Removing the display ends the capture as well.
         if isStopped { return }
+        if (error as? SCStreamError)?.code == .userStopped {
+            log("Sharing was stopped in macOS's menu")
+            Task { @MainActor in onUserStop?() }
+            return
+        }
         log("Capture stopped: \(error.localizedDescription). Restarting.")
         Task { @MainActor in
+            var lastError = ""
             while !isStopped {
                 try? await Task.sleep(for: .seconds(1))
                 if isStopped { return }
                 do {
+                    // Sleep or a display change can take the virtual display away.
+                    if CGDisplayIsOnline(displayID) == 0 {
+                        log("The GradeLink display is gone, making a new one")
+                        try await createDisplay()
+                    }
                     try await startCapture()
+                    log("Capture runs again")
                     return
-                } catch { log("Capture restart failed: \(error)") }
+                } catch {
+                    if "\(error)" != lastError { log("Capture restart failed: \(error). Retrying every second.") }
+                    lastError = "\(error)"
+                }
             }
         }
     }

@@ -15,8 +15,10 @@ gradelink check --to <ip>                 Studio: measure picture, speed and lat
   --hz <n>        refresh rate of the virtual display, default 50 (use 48 for 24 fps, 60 for 30)
   --below-notch yes  3024 x 1890, starts below the notch (default no: the full 3024 x 1964)
   --seconds <n>   length of each speed measurement in check, default 10
-Without a command (opening the app): the menu bar switch on a MacBook, switched on, and the Studio then starts by itself. On any other Mac, wait in the menu bar and
-ask when the MacBook is connected.
+  --format panel16  16-inch MacBook Pro instead of 14-inch
+Without a command (opening the app): the menu bar item. The first time it asks what this Mac does. A Mac that sends to a
+MacBook waits in the menu bar and asks when the MacBook is connected.
+Log: ~/Library/Logs/GradeLink.log
 """
 
 struct Options {
@@ -25,7 +27,7 @@ struct Options {
     var mode = ColorMode.sdr
     var hz = 50.0
     var seconds = 10.0
-    var height = 1964
+    var belowNotch = false
     var ssh: String?
     var format: StreamFormat?
 
@@ -38,7 +40,8 @@ struct Options {
         } else {
             var ids = [CGDirectDisplayID](repeating: 0, count: 16), count: UInt32 = 0
             CGGetOnlineDisplayList(16, &ids, &count)
-            command = ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 } ? "menu" : "wait"
+            let isLaptop = ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 }
+            command = !isLaptop && UserDefaults.standard.string(forKey: "host") != nil ? "wait" : "menu"
         }
         guard ["menu", "on", "off", "receive", "local", "send", "wait", "check"].contains(command) else { throw LinkError(usage) }
         while let key = rest.popFirst() {
@@ -46,7 +49,7 @@ struct Options {
             switch key {
             case "--to": host = value
             case "--format":
-                guard let format = StreamFormat(rawValue: value), format.isWindowed else { throw LinkError(usage) }
+                guard let format = StreamFormat(rawValue: value), format.isWindowed == (command == "local") else { throw LinkError(usage) }
                 self.format = format
             case "--ssh": ssh = value
             case "--mode":
@@ -57,7 +60,7 @@ struct Options {
                 self.hz = hz
             case "--below-notch":
                 guard ["yes", "no"].contains(value) else { throw LinkError(usage) }
-                height = value == "yes" ? 1890 : 1964
+                belowNotch = value == "yes"
             case "--seconds":
                 guard let seconds = Double(value), seconds > 0 else { throw LinkError(usage) }
                 self.seconds = seconds
@@ -75,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuSwitch: MenuSwitch?
     private var localSender: Sender?
     private var launchedAtLogin = false
+    private var parentWatch: DispatchSourceProcess?
 
     init(options: Options) { self.options = options }
 
@@ -89,13 +93,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             do { try await run() } catch {
                 log("\(error)")
-                if isatty(STDERR_FILENO) == 0, options.command == "wait" {
-                    let alert = NSAlert()
-                    alert.messageText = "GradeLink can't start"
-                    alert.informativeText = "\(error)"
-                    NSApp.activate(ignoringOtherApps: true)
-                    alert.runModal()
-                }
+                // Without a terminal nobody would see why it closed.
+                if isatty(STDERR_FILENO) == 0, options.command != "check" { showProblem(error) }
                 exit(1)
             }
         }
@@ -103,36 +102,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_: Notification) {
         log("Quitting")
-        receiver?.stop()
+        // The capture first: a display that goes away under a running capture can stay behind in macOS.
         localSender?.stop()
+        receiver?.stop()
         menuSwitch?.stop()
     }
 
+    /// Started by the menu bar item: without it nothing could switch this process off, so it goes along.
+    private func followParent() {
+        guard ProcessInfo.processInfo.environment["GRADELINK_NO_STATUS_ITEM"] != nil else { return }
+        let source = DispatchSource.makeProcessSource(identifier: getppid(), eventMask: .exit, queue: .main)
+        source.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+        source.resume()
+        parentWatch = source
+    }
+
     private func run() async throws {
+        log("GradeLink \(appVersion), \(options.command), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        followParent()
         if options.command == "menu" {
-            if MenuSwitch.isRunning() {
+            if !InstanceLock.acquire("menu") {
                 // Opening the app again while it waits in the menu bar switches it on.
-                MenuSwitch.post(MenuSwitch.onNotification)
+                MenuSwitch.post(MenuSwitch.onNotification, object: "opened")
                 exit(0)
-            }
-            if !UserDefaults.standard.bool(forKey: "menuLoginItemOffered") {
-                UserDefaults.standard.set(true, forKey: "menuLoginItemOffered")
-                do { try SMAppService.mainApp.register() } catch { log("Open at login: \(error)") }
             }
             menuSwitch = MenuSwitch()
             // Opened by hand means: show the picture. Opened at login it waits switched off.
-            if !launchedAtLogin { menuSwitch?.switchOn() }
+            if !launchedAtLogin { menuSwitch?.openedByHand() }
             return
         }
         if options.command == "local" {
+            guard InstanceLock.acquire("local") else { throw LinkError("A GradeLink window is already open on this Mac.") }
             // Both ends in this process, over loopback. Always a window: full screen would cover Resolve itself.
             let format = options.format ?? .vertical
             let size = format.size()
             receiver = try Receiver(link: .loopback)
+            receiver?.offerPicker()
             receiver?.start()
             let sender = Sender(host: Link.loopbackHost, mode: options.mode, refreshRate: options.hz, width: size.width, height: size.height, windowed: true)
             sender.link = .loopback
             sender.feed.setRequiresFeed(true)
+            sender.onStatus = { [weak receiver] in receiver?.setStatus($0, hasPicture: $1) }
+            sender.onUserStop = { NSApp.terminate(nil) }
             try await sender.start()
             localSender = sender
             log("In Resolve: Workspace > Video Clean Feed > GradeLink")
@@ -148,7 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             throw LinkError("First start needs the MacBook's Thunderbolt address: gradelink send --to <ip>")
         }
         if options.command == "check" {
-            exit(try await runCheck(host: host, refreshRate: options.hz, seconds: options.seconds, height: options.height) ? 0 : 1)
+            let size = (options.format ?? .panel).size(belowNotch: options.belowNotch)
+            exit(try await runCheck(host: host, refreshRate: options.hz, seconds: options.seconds, width: size.width, height: size.height) ? 0 : 1)
         }
         defaults.set(host, forKey: "host")
         if let ssh = options.ssh { defaults.set(ssh, forKey: "ssh") }
@@ -159,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let options = options, target = defaults.string(forKey: "ssh")
         menu = SenderMenu(host: host, mode: options.mode, startNow: options.command == "send") { mode, format in
-            let size = format.size(panelHeight: options.height)
+            let size = format.size(belowNotch: options.belowNotch)
             let sender = Sender(host: host, mode: mode, refreshRate: options.hz, width: size.width, height: size.height, windowed: format.isWindowed)
             sender.sshTarget = target
             return sender

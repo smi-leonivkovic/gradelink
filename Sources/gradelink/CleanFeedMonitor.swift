@@ -9,6 +9,8 @@ final class CleanFeedMonitor: @unchecked Sendable {
     private var resolveActive = false
     private var bypassed = false
     private var overlay = false
+    private var resolveRunning = false
+    private var activeSince: Double?
 
     /// The test pattern has its own window and needs no Resolve.
     func setBypassed(_ value: Bool) { lock.withLock { bypassed = value } }
@@ -20,6 +22,7 @@ final class CleanFeedMonitor: @unchecked Sendable {
     @MainActor
     func refresh(display: CGDirectDisplayID) {
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        let running = NSWorkspace.shared.runningApplications.contains { $0.activationPolicy == .regular && $0.localizedName?.contains("DaVinci Resolve") == true }
         let bounds = CGDisplayBounds(display)
         let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[CFString: Any]] ?? []
         let feed = windows.first { window in
@@ -39,9 +42,16 @@ final class CleanFeedMonitor: @unchecked Sendable {
         }
         lock.withLock {
             overlay = isOverlay
+            resolveRunning = running
+            activeSince = front.contains("Resolve") ? activeSince ?? CACurrentMediaTime() : nil
             resolveActive = front.contains("Resolve")
             windowID = (feed?[kCGWindowNumber] as? NSNumber)?.uint32Value
         }
+    }
+
+    var status: FeedStatus {
+        let (id, running, since) = lock.withLock { (windowID, resolveRunning, activeSince) }
+        return FeedStatus(resolveRunning: running, feedVisible: id.flatMap(Self.isOnScreen), activeFor: since.map { CACurrentMediaTime() - $0 })
     }
 
     func passes() -> Bool {

@@ -24,19 +24,21 @@ public enum ColorMode: UInt32, Sendable {
 
 /// Size of the virtual display on the Studio, and how the MacBook shows it.
 public enum StreamFormat: String, CaseIterable, Sendable {
-    /// The whole MacBook panel, pixel for pixel.
+    /// The whole panel of a 14-inch MacBook Pro, pixel for pixel.
     case panel
+    /// The same for the 16-inch one.
+    case panel16
     /// A 9:16 window next to other apps, for vertical timelines.
     case vertical
     /// A 16:9 window next to other apps.
     case wide
 
-    public var isWindowed: Bool { self != .panel }
+    public var isWindowed: Bool { self == .vertical || self == .wide }
 
-    /// `panelHeight`: 1964 for the full panel, 1890 below the notch.
-    public func size(panelHeight: Int = 1964) -> (width: Int, height: Int) {
+    public func size(belowNotch: Bool = false) -> (width: Int, height: Int) {
         switch self {
-        case .panel: (3024, panelHeight)
+        case .panel: (3024, belowNotch ? 1890 : 1964)
+        case .panel16: (3456, belowNotch ? 2160 : 2234)
         case .vertical: (1080, 1920)
         case .wide: (1920, 1080)
         }
@@ -44,7 +46,8 @@ public enum StreamFormat: String, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
-        case .panel: "Full MacBook panel (3024 × 1964)"
+        case .panel: "Full panel, 14-inch MacBook Pro (3024 × 1964)"
+        case .panel16: "Full panel, 16-inch MacBook Pro (3456 × 2234)"
         case .vertical: "Vertical window, 9:16 (1080 × 1920)"
         case .wide: "Wide window, 16:9 (1920 × 1080)"
         }

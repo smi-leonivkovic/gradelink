@@ -166,9 +166,18 @@ final class CoreTests: XCTestCase {
         let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
         func origin(_ x: CGFloat, _ y: CGFloat) -> CGPoint { WindowLayout.snapped(CGRect(x: x, y: y, width: 200, height: 300), in: screen).origin }
         XCTAssertEqual(origin(400, 250), CGPoint(x: 400, y: 250)) // free
-        XCTAssertEqual(origin(40, 250), CGPoint(x: 12, y: 250)) // left edge
-        XCTAssertEqual(origin(770, 460), CGPoint(x: 788, y: 488)) // top right corner
-        XCTAssertEqual(origin(-80, -50), CGPoint(x: 12, y: 12)) // hanging over comes back
+        XCTAssertEqual(origin(40, 250), CGPoint(x: 0, y: 250)) // left edge
+        XCTAssertEqual(origin(770, 460), CGPoint(x: 800, y: 500)) // top right corner
+        XCTAssertEqual(origin(-80, -50), CGPoint(x: 0, y: 0)) // hanging over comes back
+    }
+
+    func testNearlyFullHeightFillsTheScreen() {
+        let screen = CGRect(x: 0, y: 40, width: 1800, height: 1080)
+        XCTAssertEqual(WindowLayout.filled(CGRect(x: 100, y: 60, width: 590, height: 1049), in: screen).height, 1080, accuracy: 1)
+        XCTAssertEqual(WindowLayout.filled(CGRect(x: 100, y: 60, width: 590, height: 1049), in: screen).minY, 40, accuracy: 1)
+        XCTAssertTrue(screen.contains(WindowLayout.filled(CGRect(x: -20, y: 0, width: 700, height: 1244), in: screen))) // too high
+        let small = CGRect(x: 100, y: 100, width: 450, height: 800)
+        XCTAssertEqual(WindowLayout.filled(small, in: screen), small)
     }
 
     func testCropFollowsTheFeed() {

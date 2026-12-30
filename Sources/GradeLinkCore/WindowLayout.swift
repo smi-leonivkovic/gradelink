@@ -15,7 +15,6 @@ extension StreamFormat {
 public enum WindowLayout: String, CaseIterable, Sendable {
     case topLeft, topRight, bottomLeft, bottomRight, left, right, center
 
-    public static let margin = 12.0
     /// Let go this close to an edge, the window goes there.
     static let snapDistance = 48.0
 
@@ -45,7 +44,7 @@ public enum WindowLayout: String, CaseIterable, Sendable {
 
     /// Corners are small, sides use the full height or half the width, center is large. `aspect` keeps its shape.
     public func frame(aspect: CGSize, in screen: CGRect) -> CGRect {
-        let area = screen.insetBy(dx: Self.margin, dy: Self.margin)
+        let area = screen
         let share: CGSize = switch self {
         case .topLeft, .topRight, .bottomLeft, .bottomRight: CGSize(width: 0.35, height: 0.5)
         case .left, .right: CGSize(width: 0.5, height: 1)
@@ -73,9 +72,18 @@ public enum WindowLayout: String, CaseIterable, Sendable {
         return CGRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
     }
 
+    /// After resizing by hand: nearly as high or as wide as the screen becomes exactly that, never more.
+    public static func filled(_ frame: CGRect, in screen: CGRect) -> CGRect {
+        let factor = min(screen.width / frame.width, screen.height / frame.height)
+        let size = CGSize(width: (frame.width * factor).rounded(.down), height: (frame.height * factor).rounded(.down))
+        guard min(screen.width - frame.width, screen.height - frame.height) <= snapDistance else { return frame }
+        return CGRect(x: min(max(frame.minX, screen.minX), screen.maxX - size.width), y: min(max(frame.maxY - size.height, screen.minY), screen.maxY - size.height),
+                      width: size.width, height: size.height)
+    }
+
     /// Where a dragged window goes when it is let go: onto an edge that is near or that it hangs over, else it stays.
     public static func snapped(_ frame: CGRect, in screen: CGRect) -> CGRect {
-        let area = screen.insetBy(dx: margin, dy: margin)
+        let area = screen
         func snap(_ low: CGFloat, _ length: CGFloat, _ from: CGFloat, _ to: CGFloat) -> CGFloat {
             let toLow = low - from, toHigh = to - (low + length)
             // Near both edges it nearly fills the screen: the closer one wins.

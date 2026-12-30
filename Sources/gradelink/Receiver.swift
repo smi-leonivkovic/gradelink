@@ -185,7 +185,13 @@ final class OutputWindow: NSObject {
         let current = StreamFormat.fitting(width: aspect.width, height: aspect.height)
         let wanted = onFormat == nil ? current : .fitting(width: window.frame.width, height: window.frame.height)
         let size = wanted.size()
-        let frame = byHand ? WindowLayout.trimmed(window.frame, to: CGSize(width: size.width, height: size.height)) : window.frame
+        var frame = window.frame
+        if byHand {
+            frame = WindowLayout.trimmed(frame, to: CGSize(width: size.width, height: size.height))
+            if Settings.snaps, !NSEvent.modifierFlags.contains(.option), let area {
+                frame = WindowLayout.snapped(WindowLayout.filled(frame, in: area), in: area)
+            }
+        }
         if byHand, frame != window.frame { glide(to: frame) }
         ownFrame = frame
         guard wanted != current else { return }

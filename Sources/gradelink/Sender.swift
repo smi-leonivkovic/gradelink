@@ -95,6 +95,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     /// The part of the display with Resolve's picture.
     @MainActor var onFeedArea: ((CGRect) -> Void)?
     @MainActor private var lastArea: CGRect?
+    @MainActor private lazy var displayGuard = DisplayGuard()
     /// Someone pressed Stop Sharing in macOS's own menu.
     @MainActor var onUserStop: (() -> Void)?
     @MainActor private var lastStatus: (FeedStatus, Bool)?
@@ -171,6 +172,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
                 self.feed.refresh(display: self.displayID)
                 self.captureQueue.async { self.flushHeld() }
                 self.watchCapture()
+                self.displayGuard.check()
             }
         }
         let timer = Timer(timeInterval: 0.1, repeats: true) { _ in check() }
@@ -201,6 +203,7 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             throw LinkError("The virtual display never came online")
         }
         try await selectNativeMode()
+        DisplayGuard.place(displayID)
     }
 
     /// macOS starts the display at 1512 x 982. Without this every pixel would be scaled.
@@ -291,6 +294,8 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         }
         let status = silentRestarts == 2 ? FeedStatus.noCapture : feed.status
         if let lastStatus, lastStatus == (status, sent) { return }
+        // Resolve quit, started, or opened its feed somewhere else.
+        if status != lastStatus?.0, status != .live { DisplayGuard.place(displayID) }
         lastStatus = (status, sent)
         onStatus?(status, sent)
     }

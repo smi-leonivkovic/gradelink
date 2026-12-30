@@ -74,7 +74,7 @@ The command line tool is `~/Applications/GradeLink.app/Contents/MacOS/gradelink`
 | GradeLink isn't in Resolve's menu | Start GradeLink first, then restart Resolve. |
 | "macOS sends no picture of the GradeLink display" | Log out and back in. macOS sometimes stops capturing new displays, and only that clears it. |
 | The button says it can't find the menu | Open a project in Resolve, and set its language to English. |
-| Windows or the mouse vanish off the edge | They are on the GradeLink display. Move it in System Settings > Displays. |
+| Windows of other apps vanish | They are on the GradeLink display. GradeLink brings them back by itself once it has Accessibility. |
 
 For a bug report: menu bar > **Settings** > **Show Log**. The file is `~/Library/Logs/GradeLink.log`.
 

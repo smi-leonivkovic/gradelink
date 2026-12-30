@@ -180,6 +180,37 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(WindowLayout.filled(small, in: screen), small)
     }
 
+    func testDisplayTouchesOthersAtACornerOnly() {
+        let setups = [[CGRect(x: 0, y: 0, width: 1800, height: 1169)],
+                      [CGRect(x: 0, y: 0, width: 1800, height: 1169), CGRect(x: -904, y: -1440, width: 3440, height: 1440)],
+                      [CGRect(x: 0, y: 0, width: 1920, height: 1080), CGRect(x: 1920, y: 0, width: 1920, height: 1080), CGRect(x: -1920, y: 0, width: 1920, height: 1080)]]
+        for displays in setups {
+            for size in [CGSize(width: 1920, height: 1920), CGSize(width: 3024, height: 1964)] {
+                let spot = DisplayPlacement.corner(for: size, beside: displays)
+                XCTAssertNotNil(spot)
+                XCTAssertTrue(DisplayPlacement.isCorner(CGRect(origin: spot!, size: size), beside: displays))
+            }
+        }
+        XCTAssertFalse(DisplayPlacement.isCorner(CGRect(x: -1920, y: 0, width: 1920, height: 1920), beside: setups[0])) // shared edge
+        XCTAssertFalse(DisplayPlacement.isCorner(CGRect(x: -100, y: 1000, width: 1920, height: 1920), beside: setups[0])) // overlap
+    }
+
+    func testDisplayGoesUnderAnExistingFeed() {
+        let displays = [CGRect(x: 0, y: 0, width: 1800, height: 1169), CGRect(x: -904, y: -1440, width: 3440, height: 1440)]
+        let size = CGSize(width: 1920, height: 1920)
+        XCTAssertEqual(DisplayPlacement.under(feed: CGRect(x: -1080, y: 0, width: 1080, height: 1920), size: size, beside: displays), CGPoint(x: -1920, y: 0))
+        XCTAssertNil(DisplayPlacement.under(feed: displays[0], size: size, beside: displays)) // the feed is on the MacBook's own screen
+    }
+
+    func testStrayWindowsLandInsideTheScreen() {
+        let display = CGRect(x: -1920, y: 0, width: 1920, height: 1920), area = CGRect(x: 0, y: 39, width: 1800, height: 1130)
+        let chrome = DisplayPlacement.rescued(CGRect(x: -1920, y: 30, width: 960, height: 1890), from: display, to: area)
+        XCTAssertEqual(chrome, CGRect(x: 0, y: 39, width: 960, height: 1130)) // too high for the screen
+        let small = DisplayPlacement.rescued(CGRect(x: -400, y: 1800, width: 400, height: 300), from: display, to: area)
+        XCTAssertTrue(area.contains(small))
+        XCTAssertEqual(small.size, CGSize(width: 400, height: 300))
+    }
+
     func testCropFollowsTheFeed() {
         let square = CGRect(x: 0, y: 0, width: 1920, height: 1920)
         XCTAssertEqual(StreamFormat.vertical.crop(of: square), CGRect(x: 420, y: 0, width: 1080, height: 1920))

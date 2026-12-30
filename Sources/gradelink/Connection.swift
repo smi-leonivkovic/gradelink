@@ -9,12 +9,23 @@ struct LinkError: Error, CustomStringConvertible {
     }
 }
 
-/// The Thunderbolt Bridge. Every socket is pinned to it, so nothing listens on or leaves by Wi-Fi or Ethernet.
-enum ThunderboltBridge {
-    static let interface = "bridge0"
-    static let port: UInt16 = 47800
+/// Which interface the stream runs on. Every socket is pinned to it, so nothing listens on or leaves by Wi-Fi or Ethernet.
+struct Link: Sendable {
+    let interface: String
+    let port: UInt16
+    /// Studio to MacBook over the cable.
+    static let thunderbolt = Link(interface: "bridge0", port: 47800)
+    /// Both ends on the same Mac (`gradelink local`). Never leaves the machine.
+    static let loopback = Link(interface: "lo0", port: 47801)
+    static let loopbackHost = "127.0.0.1"
+}
 
-    static func address() -> in_addr? {
+enum ThunderboltBridge {
+    static let interface = Link.thunderbolt.interface
+    static let port = Link.thunderbolt.port
+
+    static func address(on link: Link = .thunderbolt) -> in_addr? {
+        let interface = link.interface
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0 else { return nil }
         defer { freeifaddrs(list) }
@@ -37,7 +48,8 @@ enum ThunderboltBridge {
         return a
     }
 
-    static func makeSocket() throws -> Int32 {
+    static func makeSocket(on link: Link = .thunderbolt) throws -> Int32 {
+        let interface = link.interface
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw LinkError("socket", errno: errno) }
         var one: Int32 = 1
@@ -51,7 +63,7 @@ enum ThunderboltBridge {
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, int)
         guard index != 0, setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, int) == 0 else {
             close(fd)
-            throw LinkError("No Thunderbolt Bridge (\(interface)) on this Mac")
+            throw LinkError("No interface \(interface) on this Mac")
         }
         return fd
     }
@@ -74,13 +86,13 @@ final class Connection: @unchecked Sendable {
 
     func cancel() { shutdown(fd, SHUT_RDWR) }
 
-    static func connect(to host: String) throws -> Connection {
+    static func connect(to host: String, on link: Link = .thunderbolt) throws -> Connection {
         var target = in_addr()
         guard inet_pton(AF_INET, host, &target) == 1 else { throw LinkError("Not an IPv4 address: \(host)") }
-        let fd = try ThunderboltBridge.makeSocket()
+        let fd = try ThunderboltBridge.makeSocket(on: link)
         var timeout: Int32 = 3
         setsockopt(fd, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &timeout, socklen_t(MemoryLayout<Int32>.size))
-        var a = ThunderboltBridge.socketAddress(target, port: ThunderboltBridge.port)
+        var a = ThunderboltBridge.socketAddress(target, port: link.port)
         let result = withUnsafePointer(to: &a) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
@@ -131,10 +143,10 @@ final class Connection: @unchecked Sendable {
 final class Listener {
     private let fd: Int32
 
-    init() throws {
-        guard let address = ThunderboltBridge.address() else { throw LinkError("The Thunderbolt Bridge has no IPv4 address yet") }
-        fd = try ThunderboltBridge.makeSocket()
-        var a = ThunderboltBridge.socketAddress(address, port: ThunderboltBridge.port)
+    init(on link: Link = .thunderbolt) throws {
+        guard let address = ThunderboltBridge.address(on: link) else { throw LinkError("The Thunderbolt Bridge has no IPv4 address yet") }
+        fd = try ThunderboltBridge.makeSocket(on: link)
+        var a = ThunderboltBridge.socketAddress(address, port: link.port)
         let bound = withUnsafePointer(to: &a) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }

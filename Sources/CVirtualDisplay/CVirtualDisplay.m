@@ -37,7 +37,8 @@ static const uint32_t kTransferFunctionHDR = 1;
 - (instancetype)initWithName:(NSString *)name
                        width:(uint32_t)width
                       height:(uint32_t)height
-                 refreshRate:(double)refreshRate {
+                 refreshRate:(double)refreshRate
+                      serial:(uint32_t)serial {
     self = [super init];
     if (!self) return nil;
 
@@ -57,7 +58,8 @@ static const uint32_t kTransferFunctionHDR = 1;
     descriptor.sizeInMillimeters = CGSizeMake(302, 196); // 14-inch MacBook Pro panel
     descriptor.vendorID = 0x474C;
     descriptor.productID = 0x0001;
-    descriptor.serialNum = 1;
+    // macOS refuses a second display with the same serial, so the Studio's and a local one differ.
+    descriptor.serialNum = serial;
     // P3-D65
     descriptor.redPrimary = CGPointMake(0.680, 0.320);
     descriptor.greenPrimary = CGPointMake(0.265, 0.690);

@@ -11,8 +11,11 @@ public struct FeedGate: Sendable {
     private var visibleSince: Double?
     private var activeSince: Double?
     private var overlayEnd = -Double.infinity
+    /// Set when the display shows nothing but Resolve's feed (GradeLink on the same Mac):
+    /// without a feed window there is only the desktop, so nothing goes out.
+    public var requiresFeed = false
 
-    public init() {}
+    public init(requiresFeed: Bool = false) { self.requiresFeed = requiresFeed }
 
     /// `feedVisible` is nil when Resolve has no clean feed on the display.
     /// `overlay`: Mission Control or App Exposé is up. They draw over the feed, which still counts as visible.
@@ -21,7 +24,7 @@ public struct FeedGate: Sendable {
         activeSince = resolveActive ? activeSince ?? now : nil
         guard let feedVisible else {
             visibleSince = nil
-            return true
+            return !requiresFeed
         }
         if now - overlayEnd < Self.overlayFade {
             visibleSince = nil
@@ -34,7 +37,7 @@ public struct FeedGate: Sendable {
             return now - since >= Self.settle
         }
         visibleSince = nil
-        guard let activeSince else { return false }
+        guard let activeSince, !requiresFeed else { return false }
         return now - activeSince >= Self.release
     }
 }

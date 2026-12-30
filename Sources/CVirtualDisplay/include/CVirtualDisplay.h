@@ -11,7 +11,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable instancetype)initWithName:(NSString *)name
                                 width:(uint32_t)width
                                height:(uint32_t)height
-                          refreshRate:(double)refreshRate;
+                          refreshRate:(double)refreshRate
+                               serial:(uint32_t)serial;
 @end
 
 NS_ASSUME_NONNULL_END

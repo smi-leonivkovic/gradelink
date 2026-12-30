@@ -208,9 +208,11 @@ final class Receiver: @unchecked Sendable {
     private var statusItem: NSStatusItem?
     private let statusLine = NSMenuItem(title: "Waiting for the Studio on the Thunderbolt cable", action: nil, keyEquivalent: "")
     private var sleepAssertion: IOPMAssertionID = 0
+    private let link: Link
 
     @MainActor
-    init() throws {
+    init(link: Link = .thunderbolt) throws {
+        self.link = link
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { throw LinkError("No Metal device") }
         self.device = device
         self.queue = queue
@@ -265,8 +267,8 @@ final class Receiver: @unchecked Sendable {
         var lastError = ""
         while true {
             do {
-                let listener = try Listener()
-                log("Waiting for the Studio on the Thunderbolt Bridge")
+                let listener = try Listener(on: link)
+                log(link.interface == Link.loopback.interface ? "Waiting for the capture on this Mac" : "Waiting for the Studio on the Thunderbolt Bridge")
                 lastError = ""
                 while true {
                     let connection = try listener.accept()
@@ -343,7 +345,7 @@ final class Receiver: @unchecked Sendable {
             ready.signal()
         }
         ready.wait()
-        if lock.withLock({ format == nil }) { log("Showing the Studio's picture") }
+        if lock.withLock({ format == nil }) { log(link.interface == Link.loopback.interface ? "Showing the picture" : "Showing the Studio's picture") }
         lock.withLock { format = new }
     }
 

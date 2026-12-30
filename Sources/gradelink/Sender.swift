@@ -88,6 +88,8 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var feedTimer: Timer?
     let feed = CleanFeedMonitor()
     private var readbackRequested = false
+    /// The cable, or loopback when both ends run on this Mac.
+    var link = Link.thunderbolt
     /// SSH target of the MacBook. Set: the receiver is started from here.
     var sshTarget: String?
 
@@ -143,7 +145,15 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             throw LinkError("Allow GradeLink under System Settings > Privacy & Security > Screen & System Audio Recording, then start it again")
         }
-        guard let display = GLVirtualDisplay(name: "GradeLink", width: UInt32(width), height: UInt32(height), refreshRate: refreshRate) else {
+        // macOS refuses a serial that is taken, also by a display a crashed GradeLink left behind. Local ones start at 2.
+        var ids = [CGDirectDisplayID](repeating: 0, count: 32), count: UInt32 = 0
+        CGGetOnlineDisplayList(32, &ids, &count)
+        let taken = Set(ids.prefix(Int(count)).filter { CGDisplayVendorNumber($0) == 0x474C }.map(CGDisplaySerialNumber))
+        let first: UInt32 = link.interface == Link.loopback.interface ? 2 : 1
+        let serial = (first ..< first + 16).first { !taken.contains($0) } ?? first
+        if !taken.isEmpty { log("Leftover GradeLink displays with serials \(taken.sorted()), using \(serial)") }
+        guard let display = GLVirtualDisplay(name: "GradeLink", width: UInt32(width), height: UInt32(height), refreshRate: refreshRate,
+                                             serial: serial) else {
             throw LinkError("macOS refused the virtual display (private API, may have changed in an update)")
         }
         self.display = display
@@ -233,6 +243,18 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     }
 
     private var copyPool: CVPixelBufferPool?
+
+    /// All zero bytes: black in both capture formats.
+    private func blackFrame() -> Mailbox.Frame? {
+        let mode = captureQueue.sync { streamMode }
+        let format = mode == .sdr ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_ARGB2101010LEPacked
+        var buffer: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, width, height, format, nil, &buffer) == kCVReturnSuccess, let buffer else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        if let base = CVPixelBufferGetBaseAddress(buffer) { memset(base, 0, CVPixelBufferGetDataSize(buffer)) }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return Mailbox.Frame(buffer: buffer, time: CACurrentMediaTime(), mode: mode, drawn: nil)
+    }
 
     /// Gives ScreenCaptureKit its buffer back at once. Frames held for holding and sending made it deliver
     /// buffers it had not drawn again: now and then a frame showed a picture from seconds before.
@@ -334,12 +356,14 @@ final class Sender: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         var lastError = ""
         while !isStopped {
             do {
-                let connection = try Connection.connect(to: host)
+                let connection = try Connection.connect(to: host, on: link)
                 log("Connected to \(host)")
                 lastError = ""
                 Thread { [weak self] in self?.receiveLoop(connection) }.start()
                 // A still picture produces no new frames, so begin with the last one.
                 if let last = lock.withLock({ connected = !stopped; return lastFrame }) { _ = mailbox.put(last) }
+                // The window opens with the first frame. Without a feed yet nothing else would come.
+                else if windowed, let black = blackFrame() { _ = mailbox.put(black) }
                 defer {
                     lock.withLock { connected = false }
                     connection.cancel()

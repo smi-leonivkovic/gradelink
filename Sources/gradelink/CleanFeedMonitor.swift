@@ -13,6 +13,9 @@ final class CleanFeedMonitor: @unchecked Sendable {
     /// The test pattern has its own window and needs no Resolve.
     func setBypassed(_ value: Bool) { lock.withLock { bypassed = value } }
 
+    /// GradeLink on the same Mac: the display holds nothing but the feed, never send it without one.
+    func setRequiresFeed(_ value: Bool) { lock.withLock { gate.requiresFeed = value } }
+
     /// Finds the window. Lists every window, so it runs on the timer and not per frame.
     @MainActor
     func refresh(display: CGDirectDisplayID) {
@@ -24,9 +27,15 @@ final class CleanFeedMonitor: @unchecked Sendable {
                   let rect = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: rect) else { return false }
             return frame == bounds
         }
+        // On a MacBook an Offscreen Wallpaper Window can sit on the built-in display all the time.
+        // On the same Mac only overlays that cover the GradeLink display count.
+        let onlyOnDisplay = lock.withLock { gate.requiresFeed }
         let isOverlay = windows.contains { window in
-            guard window[kCGWindowIsOnscreen] as? Bool == true, let name = window[kCGWindowName] as? String else { return false }
-            return name == "ExposeShieldWindow" || name == "Offscreen Wallpaper Window"
+            guard window[kCGWindowIsOnscreen] as? Bool == true, let name = window[kCGWindowName] as? String,
+                  name == "ExposeShieldWindow" || name == "Offscreen Wallpaper Window" else { return false }
+            guard onlyOnDisplay else { return true }
+            guard let rect = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: rect) else { return false }
+            return frame.intersects(bounds)
         }
         lock.withLock {
             overlay = isOverlay

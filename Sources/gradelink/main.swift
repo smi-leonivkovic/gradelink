@@ -6,6 +6,8 @@ let usage = """
 gradelink menu                            MacBook: on/off switch in the menu bar, ⌃⌥⌘G also switches
 gradelink on | off                        MacBook: switch the menu bar instance on or off
 gradelink receive                         MacBook: show the Studio's picture (S: stats, Esc: quit)
+gradelink local [--format vertical|wide]  One Mac only: a GradeLink display for Resolve's clean feed, shown in a window
+                                          on the same Mac. Default vertical.
 gradelink send [--to <ip>] [--ssh <host>]  Studio: create the display and stream it. --ssh starts the MacBook side.
     Both are remembered, so afterwards opening the app is enough.
   --mode sdr|hdr  default sdr
@@ -25,6 +27,7 @@ struct Options {
     var seconds = 10.0
     var height = 1964
     var ssh: String?
+    var format: StreamFormat?
 
     init(_ arguments: [String]) throws {
         var rest = arguments[...]
@@ -37,11 +40,14 @@ struct Options {
             CGGetOnlineDisplayList(16, &ids, &count)
             command = ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 } ? "menu" : "wait"
         }
-        guard ["menu", "on", "off", "receive", "send", "wait", "check"].contains(command) else { throw LinkError(usage) }
+        guard ["menu", "on", "off", "receive", "local", "send", "wait", "check"].contains(command) else { throw LinkError(usage) }
         while let key = rest.popFirst() {
             guard let value = rest.popFirst() else { throw LinkError(usage) }
             switch key {
             case "--to": host = value
+            case "--format":
+                guard let format = StreamFormat(rawValue: value), format.isWindowed else { throw LinkError(usage) }
+                self.format = format
             case "--ssh": ssh = value
             case "--mode":
                 guard let mode = ColorMode(name: value) else { throw LinkError(usage) }
@@ -67,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var receiver: Receiver?
     private var menu: SenderMenu?
     private var menuSwitch: MenuSwitch?
+    private var localSender: Sender?
     private var launchedAtLogin = false
 
     init(options: Options) { self.options = options }
@@ -95,7 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_: Notification) {
+        log("Quitting")
         receiver?.stop()
+        localSender?.stop()
         menuSwitch?.stop()
     }
 
@@ -113,6 +122,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menuSwitch = MenuSwitch()
             // Opened by hand means: show the picture. Opened at login it waits switched off.
             if !launchedAtLogin { menuSwitch?.switchOn() }
+            return
+        }
+        if options.command == "local" {
+            // Both ends in this process, over loopback. Always a window: full screen would cover Resolve itself.
+            let format = options.format ?? .vertical
+            let size = format.size()
+            receiver = try Receiver(link: .loopback)
+            receiver?.start()
+            let sender = Sender(host: Link.loopbackHost, mode: options.mode, refreshRate: options.hz, width: size.width, height: size.height, windowed: true)
+            sender.link = .loopback
+            sender.feed.setRequiresFeed(true)
+            try await sender.start()
+            localSender = sender
+            log("In Resolve: Workspace > Video Clean Feed > GradeLink")
             return
         }
         if options.command == "receive" {

@@ -147,6 +147,16 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(gate.passes(feedVisible: true, resolveActive: true, now: 3601.3))
     }
 
+    func testFeedGateSendsNothingWithoutAFeedOnTheSameMac() {
+        var gate = FeedGate(requiresFeed: true)
+        XCTAssertFalse(gate.passes(feedVisible: nil, resolveActive: false, now: 0))
+        XCTAssertFalse(gate.passes(feedVisible: nil, resolveActive: true, now: 5))
+        XCTAssertFalse(gate.passes(feedVisible: true, resolveActive: true, now: 6))
+        XCTAssertTrue(gate.passes(feedVisible: true, resolveActive: true, now: 6.2))
+        var plain = FeedGate()
+        XCTAssertTrue(plain.passes(feedVisible: nil, resolveActive: false, now: 0))
+    }
+
     func testFeedGateReleasesWhenTheFeedIsSwitchedOff() {
         var gate = FeedGate()
         XCTAssertFalse(gate.passes(feedVisible: false, resolveActive: true, now: 0))

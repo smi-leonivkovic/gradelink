@@ -23,11 +23,13 @@ It installs to `~/Applications` and opens GradeLink in the menu bar. To update: 
 
 1. Open GradeLink and choose **On This Mac**. Later you switch between 9:16 and 16:9 in the menu bar.
 2. macOS asks for **Screen Recording**. Allow it, then choose the window in the menu again.
-3. Press **Show Resolve's Clean Feed Here** in the window. The first time macOS asks for **Accessibility**, because the button presses Resolve's own menu item.
+3. Press **Show Clean Feed Here** in the window. The first time macOS asks for **Accessibility**, because the button presses Resolve's own menu item.
 
 Without Accessibility, choose it in Resolve yourself: Workspace > Video Clean Feed > GradeLink. The button needs Resolve in English.
 
-The window plays live while Resolve is in front. Resolve hides its clean feed as soon as another app is in front, so the window keeps the last frame and its title says paused.
+The window plays live while Resolve is in front. Resolve hides its clean feed as soon as another app is in front, so the window keeps the last frame. Point at it and press **Back to Resolve** to go on. Clicking or dragging the window itself doesn't take Resolve out of front.
+
+The window is only the picture. Its close button appears when you point at it, a right-click shows stats.
 
 The window remembers its place and size per format. The picture is scaled to the window, so use it for framing and reference, not for 1:1 pixels.
 

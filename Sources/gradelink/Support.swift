@@ -129,6 +129,9 @@ func wait(upTo seconds: Double, until condition: () -> Bool) async -> Bool {
     return true
 }
 
-final class KeyWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
+/// A panel, so clicking or dragging it leaves the app in front where it is.
+final class KeyWindow: NSPanel {
+    /// Off in a window: Resolve keeps its shortcuts.
+    var takesKeyboard = true
+    override var canBecomeKey: Bool { takesKeyboard }
 }

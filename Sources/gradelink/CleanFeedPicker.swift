@@ -21,7 +21,7 @@ final class CleanFeedPicker {
             // Shows macOS's own question the first time.
             if !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) {
                 log("Clean feed button: waiting for the Accessibility permission")
-                report("Allow GradeLink under System Settings > Privacy & Security > Accessibility.\nIt goes on by itself after that.")
+                report("Allow GradeLink under Accessibility\nSystem Settings > Privacy & Security. It goes on by itself after that.")
                 let end = CACurrentMediaTime() + 180
                 while !AXIsProcessTrusted() {
                     guard !Task.isCancelled else { return }
@@ -37,7 +37,7 @@ final class CleanFeedPicker {
                 case .picked:
                     log("Clean feed button: GradeLink is picked in Resolve")
                     // Resolve shows the feed only while it is in front.
-                    Self.resolve?.activate()
+                    Self.bringResolveToFront()
                     return report(nil)
                 case let .notYet(why): problem = why
                 }
@@ -52,6 +52,14 @@ final class CleanFeedPicker {
         NSWorkspace.shared.runningApplications.first {
             $0.activationPolicy == .regular
                 && ($0.bundleIdentifier?.hasPrefix("com.blackmagic-design.DaVinciResolve") == true || $0.localizedName?.contains("DaVinci Resolve") == true)
+        }
+    }
+
+    /// GradeLink itself is never in front, and macOS may ignore `activate()` from such an app. Opening it again works.
+    static func bringResolveToFront() {
+        guard let url = resolve?.bundleURL else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if let error { log("Resolve to front: \(error)") }
         }
     }
 

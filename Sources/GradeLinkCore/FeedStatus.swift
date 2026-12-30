@@ -30,17 +30,43 @@ public enum FeedStatus: Equatable, Sendable {
         }
     }
 
-    /// Whether a button that picks GradeLink in Resolve helps.
-    public var canPick: Bool { self == .notPicked || self == .background }
+    /// Label of the button that helps, nil when none does.
+    public var action: String? {
+        switch self {
+        case .notPicked: "Show Clean Feed Here"
+        case .background: "Back to Resolve"
+        case .resolveClosed, .live, .noCapture: nil
+        }
+    }
 
-    /// Shown in the window while there is no picture yet.
+    public var symbol: String {
+        switch self {
+        case .resolveClosed: "film"
+        case .notPicked: "rectangle.on.rectangle"
+        case .background: "pause"
+        case .live: "play"
+        case .noCapture: "exclamationmark.triangle"
+        }
+    }
+
+    /// The next two stand in the window while there is no picture yet.
+    public var heading: String {
+        switch self {
+        case .resolveClosed: "Open DaVinci Resolve"
+        case .notPicked: "No Clean Feed Yet"
+        case .background: "Resolve Is in the Background"
+        case .live: ""
+        case .noCapture: "No Picture from macOS"
+        }
+    }
+
     public var hint: String {
         switch self {
-        case .resolveClosed: "Open DaVinci Resolve and a project."
-        case .notPicked: "Resolve's clean feed isn't on this window yet."
-        case .background: "Click into Resolve.\nIt hides its clean feed while another app is in front."
+        case .resolveClosed: "Then open a project."
+        case .notPicked: "Workspace > Video Clean Feed > GradeLink"
+        case .background: "It hides its clean feed while another app is in front."
         case .live: ""
-        case .noCapture: "macOS sends no picture of the GradeLink display.\nLog out and back in, then start GradeLink again."
+        case .noCapture: "Log out and back in, then start GradeLink again."
         }
     }
 }

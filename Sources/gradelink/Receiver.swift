@@ -7,20 +7,12 @@ import QuartzCore
 
 /// Fullscreen output, or a resizable window for the window formats. Frames are copied into the drawable byte for byte, there is no shader in the path.
 @MainActor
-final class OutputWindow {
+final class OutputWindow: NSObject {
     let layer = CAMetalLayer()
     private let window: KeyWindow
     private let overlay = CATextLayer()
-    private let hint = CATextLayer()
+    let chrome = WindowChrome()
     private var title = "GradeLink"
-    /// In the middle while there is no picture, in the title bar once there is one.
-    private let pickButton = NSButton(title: "Show Resolve's Clean Feed Here", target: nil, action: nil)
-    private let titleButton = NSButton(title: "Clean Feed", target: nil, action: nil)
-    private let titleBar = NSTitlebarAccessoryViewController()
-    /// Set on one Mac only: there Resolve can be asked to send its feed here.
-    var onPick: (() -> Void)?
-    private var note: String?
-    private var status: (FeedStatus, Bool)?
     private var originalMode: CGDisplayMode?
     private var displayID: CGDirectDisplayID?
     var statsVisible = false { didSet { overlay.isHidden = !statsVisible } }
@@ -29,6 +21,8 @@ final class OutputWindow {
     private let closer = WindowCloser()
 
     init(device: MTLDevice) {
+        window = KeyWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init()
         layer.device = device
         layer.framebufferOnly = false
         layer.isOpaque = true
@@ -38,7 +32,8 @@ final class OutputWindow {
         layer.magnificationFilter = .nearest
         layer.minificationFilter = .nearest
 
-        window = KeyWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.hidesOnDeactivate = false
+        window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
         window.level = .screenSaver
         window.backgroundColor = .black
@@ -57,36 +52,17 @@ final class OutputWindow {
         overlay.zPosition = 10
         view.layer?.addSublayer(overlay)
 
-        hint.fontSize = 15
-        hint.font = NSFont.systemFont(ofSize: 15)
-        hint.foregroundColor = CGColor(gray: 0.7, alpha: 1)
-        hint.alignmentMode = .center
-        hint.isWrapped = true
-        hint.isHidden = true
-        hint.zPosition = 10
-        view.layer?.addSublayer(hint)
-
-        for button in [pickButton, titleButton] {
-            button.target = self
-            button.action = #selector(pick)
-            button.toolTip = "Chooses Workspace > Video Clean Feed > GradeLink in Resolve"
-        }
-        pickButton.bezelStyle = .rounded
-        pickButton.controlSize = .large
-        pickButton.isHidden = true
-        pickButton.wantsLayer = true
-        pickButton.layer?.zPosition = 20
-        pickButton.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(pickButton)
-        NSLayoutConstraint.activate([
-            pickButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            pickButton.topAnchor.constraint(equalTo: view.centerYAnchor, constant: 12),
-        ])
-        titleButton.bezelStyle = .accessoryBarAction
-        titleButton.controlSize = .small
-        titleButton.sizeToFit()
-        titleBar.view = titleButton
-        titleBar.layoutAttribute = .trailing
+        // Over the Metal layer, which is a plain sublayer.
+        chrome.frame = view.bounds
+        chrome.autoresizingMask = [.width, .height]
+        chrome.isHidden = true
+        view.addSubview(chrome)
+        chrome.layer?.zPosition = 20
+        chrome.onHover = { [weak self] in self?.showWindowButtons($0) }
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Show Stats", action: #selector(toggleStats), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Close GradeLink", action: #selector(NSApplication.terminate), keyEquivalent: "")
+        chrome.menu = menu
     }
 
     func show(width: Int, height: Int, mode: ColorMode, referencePreset: Bool, windowed: Bool = false) async {
@@ -159,35 +135,24 @@ final class OutputWindow {
 
     func setOverlay(_ text: String) { overlay.string = text }
 
-    /// Until there is a picture the window says what is missing.
-    func setStatus(_ new: FeedStatus, hasPicture: Bool) {
-        status = (new, hasPicture)
-        if new == .live { note = nil }
-        updateStatus()
-    }
-
-    /// What the button is doing, or why it failed. Stands in for the usual hint.
-    func setNote(_ text: String?) {
-        note = text
-        updateStatus()
-    }
-
-    private func updateStatus() {
-        guard let (status, hasPicture) = status else { return }
-        // Over a picture only the title may talk.
-        title = hasPicture ? note?.components(separatedBy: "\n").first ?? status.title : status.title
+    func setStatus(_ status: FeedStatus, hasPicture: Bool) {
+        title = status.title
         if isWindowed { window.title = title }
-        let text = hasPicture || status == .live ? "" : note ?? status.hint
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        hint.string = text
-        hint.isHidden = text.isEmpty
-        CATransaction.commit()
-        pickButton.isHidden = onPick == nil || hasPicture || !status.canPick
-        titleBar.isHidden = onPick == nil || !hasPicture
+        chrome.setStatus(status, hasPicture: hasPicture)
     }
 
-    @objc private func pick() { onPick?() }
+    @objc private func toggleStats(_ item: NSMenuItem) {
+        statsVisible.toggle()
+        item.state = statsVisible ? .on : .off
+    }
+
+    private func showWindowButtons(_ on: Bool) {
+        guard isWindowed else { return }
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = 0.18
+            for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { window.standardWindowButton(kind)?.animator().alphaValue = on ? 1 : 0 }
+        }
+    }
 
     /// A window next to other apps: the MacBook keeps its resolution and preset, the picture is scaled to the window.
     private func showWindowed(width: Int, height: Int, mode: ColorMode) {
@@ -201,10 +166,14 @@ final class OutputWindow {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if reshape {
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            // The picture fills the whole window. Its buttons fade in under the pointer.
+            window.styleMask = [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel]
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.isMovableByWindowBackground = true
+            window.takesKeyboard = false
+            chrome.isHidden = false
             window.title = title
-            if onPick != nil, window.titlebarAccessoryViewControllers.isEmpty { window.addTitlebarAccessoryViewController(titleBar) }
-            updateStatus()
             window.level = .floating
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.delegate = closer
@@ -218,7 +187,7 @@ final class OutputWindow {
             window.setFrame(window.frameRect(forContentRect: content), display: true)
             // Back where it was last time, one place per format.
             closer.frameName = ""
-            let name = "GradeLink \(width)x\(height)"
+            let name = "GradeLink picture \(width)x\(height)"
             window.setFrameUsingName(name)
             closer.frameName = name
         }
@@ -233,22 +202,25 @@ final class OutputWindow {
         layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         overlay.contentsScale = screen.backingScaleFactor
         overlay.frame = CGRect(x: 10, y: 10, width: 400, height: 90)
-        let bounds = window.contentView?.bounds ?? .zero
-        hint.contentsScale = screen.backingScaleFactor
-        hint.frame = CGRect(x: 16, y: bounds.midY, width: max(bounds.width - 32, 0), height: 76)
-        hint.autoresizingMask = [.layerWidthSizable, .layerMinYMargin, .layerMaxYMargin]
         CATransaction.commit()
+        // A saved frame that had to move onto a smaller screen may have another shape.
+        layer.contentsGravity = .resizeAspect
         isWindowed = true
         if !window.isVisible {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
+            showWindowButtons(false)
+            // Without activating: Resolve hides its feed when another app comes to the front.
+            window.orderFrontRegardless()
         }
     }
 
     /// Back to the borderless full-screen window. `show` then sets size, mode and frame.
     private func leaveWindow() {
         window.delegate = nil
-        window.styleMask = .borderless
+        window.styleMask = [.borderless, .nonactivatingPanel]
+        window.isMovableByWindowBackground = false
+        window.takesKeyboard = true
+        chrome.isHidden = true
+        layer.contentsGravity = .resize
         window.level = .screenSaver
         window.contentAspectRatio = .zero
         window.contentMinSize = .zero
@@ -309,7 +281,8 @@ final class Receiver: @unchecked Sendable {
     @MainActor
     func offerPicker() {
         let picker = CleanFeedPicker()
-        output.onPick = { [output] in picker.pick { output.setNote($0) } }
+        output.chrome.onPick = { [output] in picker.pick { output.chrome.setNote($0) } }
+        output.chrome.onResume = { CleanFeedPicker.bringResolveToFront() }
     }
 
     /// For the menu: what to enter on the other Mac.

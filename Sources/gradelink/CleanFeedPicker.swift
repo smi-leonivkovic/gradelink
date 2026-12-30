@@ -1,11 +1,14 @@
 import ApplicationServices
 import Cocoa
+import GradeLinkCore
 
 /// Chooses Workspace > Video Clean Feed > GradeLink in Resolve for the button in the window.
 /// Resolve has no scripting call for this, so it presses the menu item through Accessibility.
 @MainActor
 final class CleanFeedPicker {
     private var attempt: Task<Void, Never>?
+    private var autoPicked = false
+    private var lastStatus: FeedStatus?
 
     private enum Outcome {
         case picked
@@ -15,14 +18,31 @@ final class CleanFeedPicker {
         case cleared
     }
 
+    /// Call on every change of the feed. Picks once per start of Resolve: whoever switches the feed off there wants it off.
+    func follow(_ status: FeedStatus) {
+        lastStatus = status
+        switch status {
+        case .resolveClosed: autoPicked = false
+        case .live: autoPicked = true
+        case .notPicked where Settings.picksFeed && !autoPicked:
+            autoPicked = true
+            pickQuietly()
+        default: break
+        }
+    }
+
     /// The setting: no questions, no messages, and Resolve stays where it is. Waits long, since the menu exists only with a project open.
-    func pickQuietly() {
+    private func pickQuietly() {
         attempt?.cancel()
         attempt = Task { @MainActor in
-            guard AXIsProcessTrusted() else { return log("Automatic clean feed: no Accessibility permission") }
+            if !AXIsProcessTrusted() { log("Automatic clean feed: waiting for the Accessibility permission") }
             var clearing = true
             for _ in 0 ..< 300 {
                 if Task.isCancelled { return }
+                guard AXIsProcessTrusted() else {
+                    try? await Task.sleep(for: .seconds(2))
+                    continue
+                }
                 switch Self.tryOnce(clearing: clearing) {
                 case .picked: return log("Automatic clean feed: GradeLink is picked in Resolve")
                 case .cleared: clearing = false
@@ -32,6 +52,17 @@ final class CleanFeedPicker {
             }
             log("Automatic clean feed: gave up after 10 minutes")
         }
+    }
+
+    /// macOS asks by itself, once.
+    static func askForPermission() {
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+    }
+
+    /// The setting was switched on or off.
+    func settingChanged() {
+        guard Settings.picksFeed else { return cancel() }
+        if let lastStatus { follow(lastStatus) }
     }
 
     func cancel() { attempt?.cancel() }

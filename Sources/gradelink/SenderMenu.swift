@@ -18,6 +18,7 @@ final class SenderMenu: NSObject {
     private var problem: String?
     private var prompt: NSAlert?
     private var watcher: LinkWatcher?
+    private var picker: CleanFeedPicker?
     private var pattern: PatternWindow?
     private var timer: Timer?
     private var lastUpdate = CACurrentMediaTime()
@@ -30,6 +31,7 @@ final class SenderMenu: NSObject {
     private let referenceItem = NSMenuItem(title: "SDR reference brightness (100 nits)", action: #selector(toggleReference), keyEquivalent: "")
     private let patternItem = NSMenuItem(title: "Test pattern", action: #selector(togglePattern), keyEquivalent: "")
     private let remoteItem = NSMenuItem(title: "Restart on the MacBook", action: #selector(startRemote), keyEquivalent: "")
+    private let pickItem = NSMenuItem(title: "Pick Clean Feed Automatically", action: #selector(togglePick), keyEquivalent: "")
     private let addressItem = NSMenuItem(title: "MacBook Address…", action: #selector(changeAddress), keyEquivalent: "")
     private let logItem = NSMenuItem(title: "Show Log", action: #selector(showLog), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Open at login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -47,7 +49,7 @@ final class SenderMenu: NSObject {
         status.isEnabled = false
         for (entry, format) in zip(formatItems, StreamFormat.allCases) { entry.representedObject = format.rawValue }
         for entry in [status, toggleItem, .separator(), sdr, hdr, referenceItem, .separator()] + formatItems
-            + [.separator(), patternItem, remoteItem, .separator(), addressItem, loginItem, logItem] {
+            + [.separator(), patternItem, remoteItem, .separator(), pickItem, addressItem, loginItem, logItem] {
             entry.target = self
             menu.addItem(entry)
         }
@@ -127,6 +129,10 @@ final class SenderMenu: NSObject {
         watcher?.setLooksForReceiver(false)
         let new = makeSender(mode, format)
         new.setReferencePreset(wantsReference)
+        // A new display is a new chance, also when the feed was on before.
+        let picker = CleanFeedPicker()
+        self.picker = picker
+        new.onStatus = { status, _ in picker.follow(status) }
         new.onUserStop = { [weak self] in self?.stop(); self?.update() }
         Task {
             do {
@@ -149,6 +155,7 @@ final class SenderMenu: NSObject {
     private func stop() {
         pattern?.close()
         pattern = nil
+        picker?.cancel()
         guard let old = sender else { return }
         old.stop()
         sender = nil
@@ -173,6 +180,7 @@ final class SenderMenu: NSObject {
         // A window shares the panel with other apps, so it never switches the MacBook's preset.
         referenceItem.isEnabled = mode == .sdr && !format.isWindowed
         remoteItem.isEnabled = sender?.sshTarget != nil
+        pickItem.state = Settings.picksFeed ? .on : .off
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         guard let sender else {
             status.title = starting ? "Starting" : problem ?? (present ? "MacBook connected" : "Waiting for the MacBook on the Thunderbolt cable")
@@ -194,6 +202,13 @@ final class SenderMenu: NSObject {
 
     @objc private func startRemote() {
         if let sender, let target = sender.sshTarget { sender.startRemote(target) }
+    }
+
+    @objc private func togglePick() {
+        Settings.picksFeed.toggle()
+        if Settings.picksFeed { CleanFeedPicker.askForPermission() }
+        picker?.settingChanged()
+        update()
     }
 
     @objc private func showLog() { NSWorkspace.shared.open(logFile) }

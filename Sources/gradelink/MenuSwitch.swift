@@ -186,7 +186,7 @@ final class MenuSwitch: NSObject {
     @objc private func togglePick() {
         Settings.picksFeed.toggle()
         if Settings.picksFeed {
-            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+            CleanFeedPicker.askForPermission()
         }
         Settings.tellWindow()
         update()

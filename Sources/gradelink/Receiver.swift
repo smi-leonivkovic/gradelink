@@ -339,7 +339,6 @@ final class Receiver: @unchecked Sendable {
     private let statusLine = NSMenuItem(title: "Waiting for the Studio on the Thunderbolt cable", action: nil, keyEquivalent: "")
     private var sleepAssertion: IOPMAssertionID = 0
     @MainActor private let picker = CleanFeedPicker()
-    @MainActor private var autoPicked = false
     private let link: Link
 
     @MainActor
@@ -358,15 +357,7 @@ final class Receiver: @unchecked Sendable {
     @MainActor
     func setStatus(_ status: FeedStatus, hasPicture: Bool) {
         output.setStatus(status, hasPicture: hasPicture)
-        switch status {
-        case .resolveClosed: autoPicked = false
-        case .live: autoPicked = true
-        // Once per start of Resolve: whoever switches the feed off there wants it off.
-        case .notPicked where Settings.picksFeed && !autoPicked:
-            autoPicked = true
-            picker.pickQuietly()
-        default: break
-        }
+        picker.follow(status)
     }
 
     /// The window gets a button that picks GradeLink as clean feed in Resolve.
@@ -382,7 +373,7 @@ final class Receiver: @unchecked Sendable {
                 if what.hasPrefix(Settings.formatPrefix), let format = StreamFormat(rawValue: String(what.dropFirst(Settings.formatPrefix.count))) {
                     self?.output.onFormat?(format)
                 }
-                if !Settings.picksFeed { self?.picker.cancel() }
+                self?.picker.settingChanged()
             }
         }
         output.chrome.onPick = { [output, picker] in picker.pick { output.chrome.setNote($0) } }

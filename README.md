@@ -52,6 +52,7 @@ The window remembers its place and size per format. The picture is scaled to the
 
 `Esc` on the MacBook ends it, and both Macs go back to how they were. `S` shows stats.
 
+- **Pick Clean Feed Automatically** in the sender's menu does step 4 for you. Needs Accessibility and Resolve in English.
 - Sending from a laptop has no menu entry yet: `gradelink send --to <address>`.
 - **Format** in the sender's menu: full panel for the 14-inch (3024 x 1964) or 16-inch MacBook Pro (3456 x 2234), or a window. The 16-inch size is untested, reports welcome.
 - SDR uses the MacBook's own display preset and brightness. **SDR reference brightness** switches to HDTV Video (BT.709-BT.1886), fixed at 100 nits. HDR always switches to HDR Video (P3-ST 2084).

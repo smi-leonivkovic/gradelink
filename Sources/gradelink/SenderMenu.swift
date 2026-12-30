@@ -18,6 +18,7 @@ final class SenderMenu: NSObject {
     private var problem: String?
     private var prompt: NSAlert?
     private var watcher: LinkWatcher?
+    private var cleanFeed: CleanFeedSwitcher?
     private var pattern: PatternWindow?
     private var timer: Timer?
     private var lastUpdate = CACurrentMediaTime()
@@ -129,6 +130,9 @@ final class SenderMenu: NSObject {
             do {
                 try await new.start()
                 sender = new
+                cleanFeed?.stop()
+                cleanFeed = CleanFeedSwitcher(displayName: "GradeLink")
+                cleanFeed?.switchOn()
             } catch {
                 new.stop()
                 problem = "\(error)"
@@ -143,6 +147,8 @@ final class SenderMenu: NSObject {
     private func stop() {
         pattern?.close()
         pattern = nil
+        cleanFeed?.stop()
+        cleanFeed = nil
         guard let old = sender else { return }
         old.stop()
         sender = nil

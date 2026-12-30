@@ -41,12 +41,15 @@ final class MenuSwitch: NSObject {
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
-    private let addressItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let powerItem = NSMenuItem(title: "", action: #selector(toggle), keyEquivalent: "g")
+    private var remoteItem: NSMenuItem?
+    private var rateMenu = NSMenuItem()
+    private var colorMenu = NSMenuItem()
     private let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
     private var choiceItems: [NSMenuItem] = []
-    private let followItem = NSMenuItem(title: "Start and Stop with Resolve", action: #selector(toggleFollow), keyEquivalent: "")
+    private let followItem = NSMenuItem(title: "Start with Resolve", action: #selector(toggleFollow), keyEquivalent: "")
     private let pickItem = NSMenuItem(title: "Pick Clean Feed Automatically", action: #selector(togglePick), keyEquivalent: "")
-    private let topItem = NSMenuItem(title: "Keep on Top", action: #selector(toggleTop), keyEquivalent: "")
+    private let topItem = NSMenuItem(title: "Keep Window on Top", action: #selector(toggleTop), keyEquivalent: "")
     private let rateItems = Settings.rates.map { NSMenuItem(title: $0.title, action: #selector(chooseRate), keyEquivalent: "") }
     private let colorItems = ["SDR (Rec.709)", "HDR (PQ, P3-D65)"].map { NSMenuItem(title: $0, action: #selector(chooseColor), keyEquivalent: "") }
     private let isLaptop = NSScreen.builtIn != nil
@@ -67,40 +70,23 @@ final class MenuSwitch: NSObject {
         super.init()
         menu.autoenablesItems = false
         menu.delegate = self
-        add(heading: "Resolve on this Mac")
-        add("Vertical window, 9:16", .local(.vertical))
-        add("Wide window, 16:9", .local(.wide))
-        menu.addItem(.separator())
+        // Top level: only what is used every day.
+        add("Vertical Window", .local(.vertical), symbol: "rectangle.portrait")
+        add("Wide Window", .local(.wide), symbol: "rectangle")
         if isLaptop {
-            add(heading: "Resolve on another Mac")
-            add("Full screen, over Thunderbolt", .remote)
-            addressItem.isEnabled = false
-            menu.addItem(addressItem)
+            remoteItem = add("Full Screen from Another Mac", .remote, symbol: "cable.connector")
         } else {
-            add("Send to a MacBook…", #selector(sendToMacBook))
+            add("Send to a MacBook…", #selector(sendToMacBook)).image = NSImage(systemSymbolName: "cable.connector", accessibilityDescription: nil)
         }
         menu.addItem(.separator())
-        add(heading: "Settings for this Mac's window")
-        followItem.toolTip = "Opens the window when Resolve starts and closes it when Resolve quits. Needs Open at Login."
-        pickItem.toolTip = "Chooses Workspace > Video Clean Feed > GradeLink whenever Resolve starts. Needs Accessibility."
-        for entry in [followItem, pickItem] {
-            entry.target = self
-            menu.addItem(entry)
-        }
-        for (entry, rate) in zip(rateItems, Settings.rates) { entry.tag = rate.hz }
-        for (tag, entry) in colorItems.enumerated() { entry.tag = tag }
-        let resetItem = NSMenuItem(title: "Reset Position and Size", action: #selector(resetWindow), keyEquivalent: "")
-        add("Timeline Frame Rate", submenu: rateItems)
-        add("Color", submenu: colorItems)
-        add("Window", submenu: [topItem, resetItem])
+        powerItem.target = self
+        powerItem.keyEquivalentModifierMask = [.control, .option, .command]
+        menu.addItem(powerItem)
+        followItem.target = self
+        followItem.toolTip = "Opens the window when Resolve starts and closes it when Resolve quits. Also switches on Open at Login."
+        menu.addItem(followItem)
         menu.addItem(.separator())
-        loginItem.target = self
-        menu.addItem(loginItem)
-        add("Help", #selector(showHelp))
-        add("Show Log", #selector(showLog))
-        let about = NSMenuItem(title: "Version \(appVersion)", action: nil, keyEquivalent: "")
-        about.isEnabled = false
-        menu.addItem(about)
+        menu.addItem(submenu("Settings", settingsEntries()))
         menu.addItem(NSMenuItem(title: "Quit GradeLink", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
         item.menu = menu
         let center = DistributedNotificationCenter.default()
@@ -111,15 +97,31 @@ final class MenuSwitch: NSObject {
         update()
     }
 
-    private func add(_ title: String, submenu entries: [NSMenuItem]) {
+    private func settingsEntries() -> [NSMenuItem] {
+        pickItem.toolTip = "Chooses Workspace > Video Clean Feed > GradeLink whenever Resolve starts. Needs Accessibility."
+        for (entry, rate) in zip(rateItems, Settings.rates) { entry.tag = rate.hz }
+        for (tag, entry) in colorItems.enumerated() { entry.tag = tag }
+        rateMenu = submenu("", rateItems)
+        colorMenu = submenu("", colorItems)
+        let about = NSMenuItem(title: "GradeLink \(appVersion)", action: nil, keyEquivalent: "")
+        about.isEnabled = false
+        return [pickItem, topItem, loginItem, .separator(),
+                rateMenu, colorMenu, .separator(),
+                NSMenuItem(title: "Reset Window Position", action: #selector(resetWindow), keyEquivalent: ""),
+                NSMenuItem(title: "Show Log", action: #selector(showLog), keyEquivalent: ""),
+                NSMenuItem(title: "Help", action: #selector(showHelp), keyEquivalent: ""), about]
+    }
+
+    private func submenu(_ title: String, _ entries: [NSMenuItem]) -> NSMenuItem {
         let submenu = NSMenu()
+        submenu.autoenablesItems = false
         for entry in entries {
-            entry.target = self
+            if entry.action != nil { entry.target = self }
             submenu.addItem(entry)
         }
         let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         parent.submenu = submenu
-        menu.addItem(parent)
+        return parent
     }
 
     private func watchResolve() {
@@ -204,10 +206,6 @@ final class MenuSwitch: NSObject {
         if let url = URL(string: "https://github.com/smi-leonivkovic/gradelink#readme") { NSWorkspace.shared.open(url) }
     }
 
-    private func add(heading: String) {
-        menu.addItem(.sectionHeader(title: heading))
-    }
-
     @discardableResult
     private func add(_ title: String, _ action: Selector) -> NSMenuItem {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -216,10 +214,13 @@ final class MenuSwitch: NSObject {
         return entry
     }
 
-    private func add(_ title: String, _ choice: Choice) {
+    @discardableResult
+    private func add(_ title: String, _ choice: Choice, symbol: String) -> NSMenuItem {
         let entry = add(title, #selector(choose))
         entry.representedObject = choice.name
+        entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         choiceItems.append(entry)
+        return entry
     }
 
     /// What was on last. Nothing yet means a first start.
@@ -262,7 +263,7 @@ final class MenuSwitch: NSObject {
     }
 
     /// ⌃⌥⌘G: off, or on with what was on last.
-    func toggle() {
+    @objc func toggle() {
         if child == nil { openedByHand() } else { switchOff() }
     }
 
@@ -358,13 +359,15 @@ final class MenuSwitch: NSObject {
     }
 
     private func update() {
-        for entry in choiceItems {
-            entry.state = entry.representedObject as? String == running?.name ? .on : .off
-            let isLast = entry.representedObject as? String == last?.name
-            entry.keyEquivalent = isLast ? "g" : ""
-            entry.keyEquivalentModifierMask = isLast ? [.control, .option, .command] : []
-        }
-        addressItem.title = Receiver.thunderboltAddress.map { "This Mac's address: \($0)" } ?? "No Thunderbolt cable connected"
+        for entry in choiceItems { entry.state = entry.representedObject as? String == running?.name ? .on : .off }
+        powerItem.title = child == nil ? "Turn On" : "Turn Off"
+        // Without a cable there is no other Mac to choose.
+        let address = Receiver.thunderboltAddress
+        remoteItem?.isHidden = address == nil && running != .remote
+        remoteItem?.subtitle = address.map { "Address of this Mac: \($0)" } ?? "Waiting for the Thunderbolt cable"
+        // The current value, readable without opening the submenu.
+        rateMenu.title = "Frame Rate: " + (Settings.rates.first { $0.hz == Settings.rate }?.title.components(separatedBy: " (")[0] ?? "")
+        colorMenu.title = "Color: " + (Settings.isHDR ? "HDR" : "SDR")
         followItem.state = Settings.followsResolve ? .on : .off
         pickItem.state = Settings.picksFeed ? .on : .off
         topItem.state = Settings.staysOnTop ? .on : .off

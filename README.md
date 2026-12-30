@@ -31,19 +31,18 @@ The window plays live while Resolve is in front. Resolve hides its clean feed as
 
 The window is only the picture. Its close button appears when you point at it, a right-click shows stats.
 
-In the menu bar:
+In the menu bar, the last two entries are under **Settings**:
 
-- **Start and Stop with Resolve** opens the window when Resolve starts and closes it when Resolve quits. It also switches on **Open at Login**, because GradeLink has to be running to notice.
+- **Start with Resolve** opens the window when Resolve starts and closes it when Resolve quits. It also switches on **Open at Login**, because GradeLink has to be running to notice.
 - **Pick Clean Feed Automatically** presses the button for you, once per start of Resolve. Needs Accessibility.
-- **Timeline Frame Rate** matches the display to your timeline. **Color** switches between SDR and HDR (PQ). Both restart the window.
-- **Window** keeps it on top of other apps or not, and puts it back to its first place.
+- **Frame Rate** matches the display to your timeline. **Color** switches between SDR and HDR (PQ). Both restart the window.
 
 The window remembers its place and size per format. The picture is scaled to the window, so use it for framing and reference, not for 1:1 pixels.
 
 ## Two Macs
 
 1. Install GradeLink on both and connect them with a Thunderbolt cable.
-2. On the MacBook, choose **On Another Mac**. The menu shows the address of its Thunderbolt Bridge.
+2. On the MacBook, choose **On Another Mac**. With the cable connected, the menu shows this Mac's address.
 3. On the Mac with Resolve, choose **Send to a MacBook…** and enter that address. Allow **Screen Recording**.
 4. In Resolve: Workspace > Video Clean Feed > GradeLink.
 
@@ -72,7 +71,7 @@ The command line tool is `~/Applications/GradeLink.app/Contents/MacOS/gradelink`
 | The button says it can't find the menu | Open a project in Resolve, and set its language to English. |
 | Windows or the mouse vanish off the edge | They are on the GradeLink display. Move it in System Settings > Displays. |
 
-For a bug report: menu bar > **Show Log**. The file is `~/Library/Logs/GradeLink.log`.
+For a bug report: menu bar > **Settings** > **Show Log**. The file is `~/Library/Logs/GradeLink.log`.
 
 ## Measured, two Macs
 
